@@ -4,6 +4,8 @@ Thanks for helping improve cf-mediashare. This file covers the dev loop and the 
 
 ## Dev loop
 
+Use Node.js 22+ and pnpm 10+. With nvm, `nvm use` selects Node 22, the repo's minimum supported major, from `.nvmrc`.
+
 ```bash
 pnpm install
 cp .dev.vars.example .dev.vars
