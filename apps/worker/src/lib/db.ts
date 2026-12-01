@@ -255,7 +255,7 @@ export interface AdminUserRow {
   created_at: string
 }
 
-/** Just the three R2 keys of a media row — used to purge blobs before a cascade delete. */
+/** Just the three R2 keys of a media row — snapshot before a cascade so blobs can be purged after the D1 rows are gone. */
 export interface MediaKeyRow {
   r2_key_original: string
   r2_key_display: string
@@ -440,8 +440,9 @@ export async function renameGroup(db: D1Database, id: string, name: string): Pro
 
 /**
  * Delete a group and everything scoped to it — all its media rows and all its
- * memberships — atomically. Call after the group's blobs (listMediaKeysByGroup)
- * have been removed from R2.
+ * memberships — atomically. The caller snapshots listMediaKeysByGroup first,
+ * then purges those blobs from R2 after this batch: dropping the rows first
+ * closes the group gate so a racing upload cannot finalize mid-cascade.
  */
 export async function deleteGroupCascade(db: D1Database, id: string): Promise<void> {
   await db.batch([

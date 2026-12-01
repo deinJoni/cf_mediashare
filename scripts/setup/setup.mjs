@@ -196,16 +196,17 @@ log('Done.')
 process.stdout.write(
   [
     'Next steps:',
-    '  1. Configure Cloudflare Access in the Zero Trust dashboard (see DEPLOY.md) and set',
-    '     ACCESS_TEAM_DOMAIN + ACCESS_AUD in wrangler.jsonc.',
-    '  2. Create an R2 API token (Object Read & Write, scoped to this bucket) so uploads go',
+    '  1. Run pnpm run deploy once so the Worker URL exists.',
+    '  2. Configure Cloudflare Access for that URL in the Zero Trust dashboard (see DEPLOY.md),',
+    '     then set ACCESS_TEAM_DOMAIN + ACCESS_AUD in your local wrangler.jsonc.',
+    '  3. Seed the first admin/group: copy scripts/setup/seed.example.sql → seed.sql, edit, then',
+    '     wrangler d1 execute cf-mediashare-db --remote --file scripts/setup/seed.sql',
+    '  4. Create an R2 API token (Object Read & Write, scoped to this bucket) so uploads go',
     '     directly to R2 instead of through the Worker:',
     '       pnpm exec wrangler secret put R2_ACCESS_KEY_ID',
     '       pnpm exec wrangler secret put R2_SECRET_ACCESS_KEY',
     '     (Optional — without them, uploads proxy through the Worker.)',
-    '  3. Seed groups + members: copy scripts/setup/seed.example.sql → seed.sql, edit, then',
-    '     wrangler d1 execute cf-mediashare-db --remote --file scripts/setup/seed.sql',
-    '  4. pnpm run deploy',
+    '  5. Run pnpm run deploy again to ship the Access config.',
     '',
   ].join('\n'),
 )
