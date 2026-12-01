@@ -26,7 +26,9 @@ Local identity is stubbed (`DEV_STUB_ACCESS`), so no Zero Trust setup is needed:
 
 ## Verifying changes
 
-`pnpm typecheck && pnpm lint && pnpm build` — the same three gates CI runs. For API behavior, the local loop above plus `curl` against the stub identity covers most of it; seed extra rows and objects with `wrangler d1 execute cf-mediashare-db --local --command ...` and `wrangler r2 object put <bucket>/<key> --local --file ...`.
+`pnpm typecheck && pnpm lint && pnpm build` — the same three gates CI runs. CI also runs `pnpm audit --prod --audit-level=moderate`, and Dependabot opens weekly dependency-update PRs. The audit threshold is deliberate: moderate and higher production advisories fail CI, while low-severity advisories are reviewed through dependency-update PRs instead of blocking every change. If a moderate advisory cannot be fixed because it is not applicable to this app, document that triage explicitly in the PR before considering any exception.
+
+For API behavior, the local loop above plus `curl` against the stub identity covers most of it; seed extra rows and objects with `wrangler d1 execute cf-mediashare-db --local --command ...` and `wrangler r2 object put <bucket>/<key> --local --file ...`.
 
 ## PRs
 

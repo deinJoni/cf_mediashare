@@ -15,7 +15,7 @@ export function apiError(error: string, message?: string): ApiError {
  * we type the bits we read instead of importing the module.
  */
 interface ZodIssueLike {
-  path: (string | number)[]
+  path: PropertyKey[]
   message: string
 }
 
@@ -23,7 +23,9 @@ interface ZodIssueLike {
 export function zodMessage(error: { issues: ZodIssueLike[] }): string {
   return error.issues
     .map((issue) =>
-      issue.path.length > 0 ? `${issue.path.join('.')}: ${issue.message}` : issue.message,
+      issue.path.length > 0
+        ? `${issue.path.map(String).join('.')}: ${issue.message}`
+        : issue.message,
     )
     .join('; ')
 }
