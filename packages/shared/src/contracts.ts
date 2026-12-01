@@ -72,7 +72,7 @@ export const GroupSchema = z.object({
 
 export const UserSchema = z.object({
   id: z.string(),
-  email: z.string().email(),
+  email: z.email(),
   isAdmin: z.boolean(),
 })
 
@@ -143,7 +143,7 @@ export type PresignUploadRequest = z.infer<typeof PresignUploadRequestSchema>
 export const UploadTargetSchema = z.object({
   url: z.string(),
   method: z.literal('PUT'),
-  headers: z.record(z.string()),
+  headers: z.record(z.string(), z.string()),
 })
 export type UploadTarget = z.infer<typeof UploadTargetSchema>
 
@@ -163,7 +163,7 @@ export type PresignUploadResponse = z.infer<typeof PresignUploadResponseSchema>
  * Client-measured metadata (dimensions/duration) is trusted within the group.
  */
 export const CreateMediaRequestSchema = z.object({
-  mediaId: z.string().uuid(),
+  mediaId: z.guid(),
   groupId: z.string().min(1),
   kind: MediaKindSchema,
   originalExt: OriginalExtSchema,
@@ -262,7 +262,7 @@ export type AdminGroup = z.infer<typeof AdminGroupSchema>
 
 export const AdminUserSchema = z.object({
   id: z.string(),
-  email: z.string().email(),
+  email: z.email(),
   isAdmin: z.boolean(),
   createdAt: z.string(),
   /** Groups this member belongs to. */
@@ -304,7 +304,7 @@ export type AdminOverviewResponse = z.infer<typeof AdminOverviewResponseSchema>
  * Access middleware compares against (it lowercases the JWT email).
  */
 export const CreateUserRequestSchema = z.object({
-  email: z.string().trim().toLowerCase().email(),
+  email: z.string().trim().toLowerCase().pipe(z.email()),
   isAdmin: z.boolean().optional(),
   groupIds: z.array(z.string()).optional(),
 })
