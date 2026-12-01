@@ -1,19 +1,28 @@
 # DEVELOPMENT
 
-How this project is built: monorepo layout, tooling, working principles, and the phased plan. Phases are ordered by dependency; each is independently mergeable and demoable.
+How this project is built: monorepo layout, tooling, working principles, current status, and the phased plan. Phases are ordered by dependency; each is independently mergeable and demoable.
 
 ---
+
+## Current status (December 2026)
+
+- **Implementation state:** working pre-release MVP. Phases 0–5 and most of Phase 6 have landed in `main`, but landing a phase is not the same as declaring the repo release-ready; the remaining provisioning validation/hardening is called out below.
+- **Release state:** no `v1.0.0` tag yet. Correctness/security hardening and clean-clone provisioning validation are deliberate release gates; see `RELEASING.md`.
+- **v1 upload scope:** single-PUT photo/video uploads up to the enforced 5 GiB cap. Multipart upload for larger files is **deferred out of v1** and listed as a post-v1 candidate in Phase 7.
+- **Optional scope:** everything in Phase 7 is optional/post-v1. None of it is required for the core product or for closing v1.
+
+Checkbox semantics below: `[x]` means the code/docs landed in `main`; it is not a guarantee that no hardening issues remain. Open bug/hardening issues are tracked separately and gate the first release tag.
 
 ## Tooling
 
 - **Monorepo:** pnpm workspaces + Turborepo
 - **Language:** TypeScript end-to-end
-- **Platform:** Cloudflare (Workers, D1, R2, Access, Pages/static assets)
+- **Platform:** Cloudflare (Workers + static assets, D1, R2, Access)
 - **Deploy:** Wrangler
 
 ### Structural decision: one Worker, not two deploys
 
-The frontend build is served as **static assets from the same Worker** that hosts the API and serving logic. This keeps deployment to a single `wrangler deploy`, one binding set, and one thing for adopters to configure — important for a clone-and-go OSS project. Keep web and worker as separate workspace packages for clean boundaries, but ship them as one Worker.
+The frontend build is served as **static assets from the same Worker** that hosts the API and serving logic. This keeps deployment to a single `wrangler deploy`, one binding set, and one thing for adopters to configure — important for a clone-and-go OSS project. Keep web and worker as separate workspace packages for clean boundaries, but ship them as one Worker. There is no Pages deployment.
 
 ## Layout
 
@@ -21,9 +30,9 @@ The frontend build is served as **static assets from the same Worker** that host
 /apps/web        # frontend (built and served as static assets by the worker)
 /apps/worker     # Worker: API, media serving, access enforcement
 /packages/shared # domain types + API contracts (the seam between web and worker)
-/migrations      # D1 schema + seed
-/scripts/setup   # provisioning: create R2 bucket + D1, run migrations
-wrangler.jsonc   # bindings & vars (no secrets committed)
+/migrations      # D1 schema
+/scripts/setup   # provisioning: create R2 bucket + D1, CORS, migrations
+wrangler.jsonc   # public template for bindings & vars (no live ids or secrets)
 ```
 
 ## Working principles
@@ -32,21 +41,27 @@ wrangler.jsonc   # bindings & vars (no secrets committed)
 2. **Vertical slice before breadth.** Prove the risky integration (Access JWT → presigned upload → R2 serve) end-to-end in Phase 2 before layering features on top.
 3. **Every phase ships.** Each phase merges to main in a demoable state. No long-lived feature branches.
 4. **Access is the only gate.** All API/serving requests assume a verified Access JWT; group filtering is enforced in the Worker (D1 has no row-level security).
+5. **The public repo stays a template.** Secrets never enter git; live deployment-specific operational identifiers are local operator configuration, not upstream template content.
 
 ## Local development
 
-- `pnpm install`
-- `pnpm run setup` → provisions R2 + D1 in your Cloudflare account, runs migrations + seed
-- `pnpm dev` → Turborepo runs web build + `wrangler dev` for the worker
-- `pnpm run deploy` → single `wrangler deploy`
+```bash
+pnpm install
+cp .dev.vars.example .dev.vars
+pnpm migrate:local   # local schema
+pnpm seed:local      # example groups + members
+pnpm dev             # web build --watch + wrangler dev
+```
 
-Cloudflare Access is configured once in the dashboard (or via API) and documented in `DEPLOY.md`; local dev can stub the identity header.
+`pnpm run setup` is for remote provisioning in your Cloudflare account: it creates/migrates resources but never seeds data. `pnpm seed:local` applies only the example local seed. Production bootstrapping uses a copied/edited seed file as documented in `DEPLOY.md`.
+
+Cloudflare Access is configured once in the dashboard (or via API) and documented in `DEPLOY.md`; local dev stubs the identity header through `DEV_STUB_ACCESS`.
 
 ---
 
 ## Phase plan
 
-Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional layers.
+Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional/post-v1 layers.
 
 ### Phase 0 — Scaffold · M1
 
@@ -79,10 +94,10 @@ Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional lay
 **Goal:** upload a photo, see it — architecture proven end-to-end. _(thin F3, F5)_
 **Depends on:** Phase 1. **Locks the shared contracts.**
 
-- [x] `POST /uploads/presign` → presigned PUT URLs (group-checked)
+- [x] `POST /uploads/presign` → upload URLs (group-checked)
 - [x] `POST /media` → insert media row after upload
 - [x] Web upload component: client-side `thumb` + `display` + video poster generation
-- [x] Direct PUT to R2 from the browser
+- [x] Direct PUT to R2 from the browser when credentials are configured
 - [x] `GET /media/:id/:size` serve endpoint: JWT + group filter + R2 stream with range support
 - [x] Web: render the uploaded image via the serve URL
 
@@ -113,18 +128,18 @@ Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional lay
 
 **Accept:** bulk download incurs no egress charge and does not exhaust Worker memory; mobile download lands in the OS download manager.
 
-### Phase 5 — Manage & robustness · M1 (completes MVP)
+### Phase 5 — Manage & robustness · M1
 
-**Goal:** full basic feature set. _(F7, F8, full F3)_
+**Goal:** full basic manage/metadata feature set within the v1 upload-size scope. _(F7, F8, v1 F3)_
 **Depends on:** Phase 3.
 
 - [x] Delete: remove D1 row + all R2 keys (original/display/thumb)
 - [x] Edit caption
-- [ ] Multipart upload for large videos (progress + retry shipped; single PUT covers ≤5 GiB)
+- [x] Upload progress + retry for single-PUT files up to the 5 GiB v1 cap
 - [x] Metadata display (uploader, date, dimensions/duration)
 - [x] Empty/error states; mobile responsiveness pass
 
-**Accept:** deletion removes all R2 keys for the item; a 500 MB video uploads with progress and is retryable.
+**Accept:** deletion removes all R2 keys for the item; a 500 MB video uploads with progress and is retryable. Files over 5 GiB are rejected as outside v1 scope.
 
 ### Phase 6 — OSS readiness · M2
 
@@ -132,18 +147,20 @@ Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional lay
 **Depends on:** Phase 5.
 
 - [x] `README` + `DEPLOY.md` (clone → provision → configure Access → deploy)
-- [x] Scripted, idempotent provisioning with config validation
+- [x] Scripted, idempotent provisioning (R2 + D1 + CORS + migrations)
+- [ ] Fresh-clone config validation and a supported operator-overlay pattern for personalized identifiers (release hardening)
 - [x] Sensible default vars (size tiers, file types/limits)
 - [x] Admin UI for invites + group assignment (members/groups CRUD + membership matrix; optional Cloudflare Access allow-list sync)
-- [x] `LICENSE` (MIT or Apache-2.0) + `CONTRIBUTING.md`
+- [x] `LICENSE` (MIT) + `CONTRIBUTING.md`
 
-**Accept:** a fresh Cloudflare account goes from clone to working deployment by following `DEPLOY.md` alone.
+**Accept:** a fresh Cloudflare account goes from clone to working deployment by following `DEPLOY.md` alone. The placeholder scrub in `wrangler.jsonc` restores the basic fresh-clone path, but robust validation/overlay hardening is still open and therefore remains a `v1.0.0` release gate.
 
-### Phase 7 — Optional layers · M3
+### Phase 7 — Post-v1 optional layers · M3
 
-**Goal:** opt-in enhancements; none required for core use.
+**Goal:** opt-in enhancements; none required for core use or for closing v1.
 **Depends on:** Phase 5+.
 
+- [ ] Multipart upload for files over 5 GiB (post-v1 enhancement candidate)
 - [ ] Presence / live sync (Durable Objects via PartyServer): who's viewing, live new-item push
 - [ ] Revocable outside-group share links (D1 share record + signed URL), kept separate from in-app viewing
 - [ ] Search
