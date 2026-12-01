@@ -174,7 +174,8 @@ The public repo is a template. Committed `wrangler.jsonc` contains bindings, non
 /apps/worker     # Worker: API, serving, access enforcement
 /packages/shared # shared types + Zod API contracts
 /migrations      # D1 schema
-/wrangler.jsonc  # public template for bindings & vars (no live ids or secrets)
+/wrangler.template.jsonc # depersonalized bindings/vars template
+/wrangler.jsonc  # generated gitignored local overlay (no secrets)
 /scripts/setup   # provisioning helper (create R2/D1, CORS, migrations)
 README + DEPLOY  # clone-to-deploy guide
 SECURITY.md      # vulnerability reporting policy

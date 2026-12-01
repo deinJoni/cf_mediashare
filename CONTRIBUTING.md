@@ -24,7 +24,7 @@ Local identity is stubbed (`DEV_STUB_ACCESS`), so no Zero Trust setup is needed:
 - **R2 keys never cross the wire.** Clients see `/api/media/:id/:tier` URLs only; keys live in D1 rows and `apps/worker/src/lib/keys.ts`.
 - **One Worker.** The web build is served as static assets by the same Worker that runs the API — never add a second deploy target such as Pages.
 - **Explicit cascades, deliberate delete order.** Never rely on D1 foreign-key cascades; delete dependent rows explicitly via `db.batch()`. Single-media delete removes R2 objects first and the row second so a failure remains retryable. Admin user/group cascades snapshot keys, delete D1 rows first to close the member/group gate atomically, then purge R2 best-effort (`lib/r2.ts` chunks the 1000-key delete limit). D1 rows are authoritative; orphaned blobs are preferable to dangling rows in those cascades.
-- **No secrets or live operational identifiers in the public repo.** `wrangler.jsonc` upstream is a template with placeholders/empty deployment-specific values. Secrets go through `wrangler secret put` / `.dev.vars` (gitignored); account/database/Access ids may live in your local working copy or private fork but must not be committed upstream.
+- **No secrets or live deployment ids in the repo.** `wrangler.template.jsonc` is the committed, depersonalized template — personal non-secret `vars` belong only in the generated, gitignored `wrangler.jsonc` overlay. Secrets go through `wrangler secret put` / `.dev.vars` (gitignored).
 - **Status honesty.** Do not call the build a complete or tagged v1 while release gates remain open. v1 upload scope is single-PUT files up to 5 GiB; multipart larger-file upload is post-v1 scope.
 
 ## Verifying changes

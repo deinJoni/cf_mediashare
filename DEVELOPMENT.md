@@ -32,7 +32,8 @@ The frontend build is served as **static assets from the same Worker** that host
 /packages/shared # domain types + API contracts (the seam between web and worker)
 /migrations      # D1 schema
 /scripts/setup   # provisioning: create R2 bucket + D1, CORS, migrations
-wrangler.jsonc   # public template for bindings & vars (no live ids or secrets)
+wrangler.template.jsonc # committed depersonalized bindings/vars template
+wrangler.jsonc   # generated local overlay (gitignored; real account ids live here)
 ```
 
 ## Working principles
@@ -45,13 +46,12 @@ wrangler.jsonc   # public template for bindings & vars (no live ids or secrets)
 
 ## Local development
 
-```bash
-pnpm install
-cp .dev.vars.example .dev.vars
-pnpm migrate:local   # local schema
-pnpm seed:local      # example groups + members
-pnpm dev             # web build --watch + wrangler dev
-```
+- `pnpm install`
+- `cp .dev.vars.example .dev.vars` → local dev stub/secrets (gitignored)
+- `pnpm config:init` → create the gitignored local `wrangler.jsonc` overlay (or `pnpm run setup` to provision real remote resources)
+- `pnpm migrate:local` + `pnpm seed:local` → local D1 schema + example data
+- `pnpm dev` → Turborepo runs web build + `wrangler dev` for the worker
+- `pnpm run deploy` → validated single `wrangler deploy` (use `deploy:bootstrap` once before Access exists)
 
 `pnpm run setup` is for remote provisioning in your Cloudflare account: it creates/migrates resources but never seeds data. `pnpm seed:local` applies only the example local seed. Production bootstrapping uses a copied/edited seed file as documented in `DEPLOY.md`.
 
@@ -70,7 +70,7 @@ Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional/pos
 - [x] Init pnpm workspaces + Turborepo pipeline (build / typecheck / lint)
 - [x] Shared `tsconfig`, eslint, prettier
 - [x] `apps/web`, `apps/worker`, `packages/shared` workspaces
-- [x] `wrangler.jsonc` with R2 + D1 bindings; worker serves a placeholder page
+- [x] Wrangler config with R2 + D1 bindings; worker serves a placeholder page
 - [x] `scripts/setup` provisioning script
 - [x] CI: typecheck + lint + build on PR
 

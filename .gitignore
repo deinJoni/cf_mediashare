@@ -39,3 +39,6 @@ pnpm-debug.log*
 
 # Deployment seed with real member emails — copy of seed.example.sql
 scripts/setup/seed.sql
+
+# Generated local deployment overlay — contains account-specific ids
+/wrangler.jsonc

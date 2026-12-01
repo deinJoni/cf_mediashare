@@ -10,17 +10,22 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "turbo run dev",
+    "dev": "node scripts/setup/ensure-config.mjs && turbo run dev",
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
-    "lint": "turbo run lint",
+    "lint": "turbo run lint && eslint scripts/setup",
+    "test": "node --test scripts/setup/*.test.mjs",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md,css}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md,css}\"",
+    "config:init": "node scripts/setup/ensure-config.mjs",
+    "check:config-template": "node scripts/setup/ensure-config.mjs --check-only",
+    "validate:config": "node scripts/setup/validate-config.mjs",
     "setup": "node scripts/setup/setup.mjs",
-    "deploy": "pnpm build && wrangler deploy",
-    "migrate:local": "wrangler d1 migrations apply cf-mediashare-db --local",
-    "seed:local": "wrangler d1 execute cf-mediashare-db --local --file scripts/setup/seed.example.sql",
-    "migrate:remote": "wrangler d1 migrations apply cf-mediashare-db --remote"
+    "deploy": "node scripts/setup/validate-config.mjs && pnpm build && wrangler deploy --config wrangler.jsonc",
+    "deploy:bootstrap": "node scripts/setup/validate-config.mjs --allow-incomplete-access && pnpm build && wrangler deploy --config wrangler.jsonc",
+    "migrate:local": "node scripts/setup/ensure-config.mjs && wrangler d1 migrations apply cf-mediashare-db --local --config wrangler.jsonc",
+    "seed:local": "node scripts/setup/ensure-config.mjs && wrangler d1 execute cf-mediashare-db --local --file scripts/setup/seed.example.sql --config wrangler.jsonc",
+    "migrate:remote": "wrangler d1 migrations apply cf-mediashare-db --remote --config wrangler.jsonc"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
