@@ -7,49 +7,73 @@ Clone → working deployment in your own Cloudflare account. This guide reflects
 - A Cloudflare account.
 - Node.js 22+ and pnpm 10+. The repo's `.nvmrc` selects Node 22, the minimum supported major.
 - Cloudflare authentication available to Wrangler: either run `pnpm exec wrangler login` after install or export `CLOUDFLARE_API_TOKEN`.
+- If your credentials can access several accounts, also export `CLOUDFLARE_ACCOUNT_ID` for the target account. Setup refuses to guess.
+
+## Configuration model: template + local overlay
+
+The repository intentionally does **not** contain a ready-to-deploy `wrangler.jsonc`. It commits `wrangler.template.jsonc` with placeholder/empty deployment identifiers. Running setup copies that template to `wrangler.jsonc`, which is gitignored and is your local deployment overlay.
+
+- Edit **`wrangler.jsonc`** for your own Access/account/deployment values.
+- Never put those values in **`wrangler.template.jsonc`**; CI checks that it stays depersonalized.
+- Secrets still do not belong in either file — use `wrangler secret put` for production and `.dev.vars` locally.
 
 ## 1. Provision resources
 
 ```bash
 pnpm install
-pnpm exec wrangler login   # skip when CLOUDFLARE_API_TOKEN is exported
+pnpm exec wrangler login   # skip when CLOUDFLARE_API_TOKEN is already exported
 pnpm run setup
 ```
 
-This creates the R2 bucket and D1 database, applies the bucket CORS rules needed for direct browser→R2 uploads, writes the fresh D1 `database_id` and your `CF_ACCOUNT_ID` into your local `wrangler.jsonc`, and runs migrations. It is idempotent — re-run it safely. Add `--local` to also migrate the local dev D1, or `--origin https://your-app.example.com` to pin upload CORS to your app origin instead of `*`.
+This creates the R2 bucket and D1 database, applies the bucket CORS rules needed for direct browser→R2 uploads, writes the fresh D1 `database_id` and your `CF_ACCOUNT_ID` into the generated `wrangler.jsonc`, and runs migrations. It is idempotent — re-run it safely. Setup does **not** seed members or groups; seeding is a separate bootstrap step below.
 
-Setup does **not** seed members or groups. Seeding is a separate bootstrap step below.
-
-The committed `wrangler.jsonc` is a public template. Setup intentionally personalizes your local working copy with operational identifiers (database/account ids). These are not secrets, but they are deployment-specific: do not commit them back to the public template or a public fork. Secrets never belong in `wrangler.jsonc`; use `wrangler secret put` or `.dev.vars`.
-
-## 2. First deploy: create the Worker URL
+Useful variations:
 
 ```bash
-pnpm run deploy
+pnpm run setup --local                         # also migrate the local dev D1
+pnpm run setup --origin https://example.com    # pin upload CORS instead of '*'
 ```
 
-This first deploy makes `<name>.<subdomain>.workers.dev` exist so you can put that exact hostname into Cloudflare Access. At this point the Access vars are still empty, so protected API calls intentionally return 401 — configure Access next. Before the outer Access application exists, `curl https://<worker-url>/api/health` should return the public health JSON; after Access is enabled, an unauthenticated curl is expected to stop at the Access challenge instead.
+Before creating anything, setup validates the overlay against the authenticated account. If `wrangler.jsonc` contains a database or account id that belongs to a different deployment, it fails instead of silently provisioning resources while leaving the config pointed at the foreign deployment. To start fresh, preserve the old overlay and copy the template again:
+
+```bash
+mv wrangler.jsonc wrangler.jsonc.backup
+cp wrangler.template.jsonc wrangler.jsonc
+pnpm run setup
+```
+
+## 2. Bootstrap deploy (to establish the Worker URL)
+
+Cloudflare Access needs the application URL, but the workers.dev URL is easiest to copy after the Worker exists. Do one pre-Access deploy:
+
+```bash
+pnpm run deploy:bootstrap
+```
+
+This runs the same resource/account validation as a normal deploy but explicitly permits blank Access vars. Note the deployed URL (`https://cf-mediashare.<your-subdomain>.workers.dev`, unless you use a custom domain). At this point the Access vars are still empty, so protected API calls intentionally return 401 — configure Access next. Before the outer Access application exists, `curl https://<worker-url>/api/health` should return the public health JSON; after Access is enabled, an unauthenticated curl is expected to stop at the Access challenge instead.
+
+If you already know the final hostname — for example a custom domain, or you know your workers.dev subdomain — you may configure Access first and skip this bootstrap deploy.
 
 ## 3. Configure Cloudflare Access
 
 In the [Zero Trust dashboard](https://one.dash.cloudflare.com/):
 
-1. **Access → Applications → Add a self-hosted application** pointing at your Worker's URL (`<name>.<subdomain>.workers.dev` or your custom domain).
+1. **Access → Applications → Add a self-hosted application** pointing at the Worker URL from step 2 (or your custom domain).
 2. Choose a login method:
    - **Email one-time PIN** — no external key needed.
    - **Google / GitHub** — needs your own OAuth app credentials.
 3. Add a policy allowing your members' emails.
-4. Copy the application's **Audience (AUD) tag** and your **team domain** into your local `wrangler.jsonc`:
+4. Copy the application's **Audience (AUD) tag** and your **team domain** into the gitignored `wrangler.jsonc`:
 
 ```jsonc
 "vars": {
   "ACCESS_TEAM_DOMAIN": "your-team.cloudflareaccess.com",
-  "ACCESS_AUD": "<audience-tag>",
+  "ACCESS_AUD": "<64-character-audience-tag>",
   ...
 }
 ```
 
-The Worker verifies the per-request Access JWT (issuer, audience, expiry) against your team's public keys — this is the only gate. An email that passes Access but isn't in the `users` table still gets a 403.
+Leave `ACCESS_APP_ID` and `ACCESS_POLICY_ID` blank unless you need to disambiguate multiple Access allow policies (see §7). The Worker verifies the per-request Access JWT (issuer, audience, expiry) against your team's public keys — this is the only gate. An email that passes Access but isn't in the `users` table still gets a 403.
 
 ## 4. Seed your first admin (then manage members in-app)
 
@@ -69,7 +93,7 @@ Emails must match what members sign in to Access with (matching is case-insensit
 
 Uploads go **directly from the browser to R2** via presigned URLs when the Worker has an R2 API token to sign them:
 
-1. Dashboard → **R2 → Manage API tokens → Create API token** — permission **Object Read & Write**, scoped to the `cf-mediashare-media` bucket.
+1. Dashboard → **R2 → Manage API tokens → Create API token** — permission **Object Read & Write**, scoped to the `cf-mediashare-media` bucket (or your customized bucket name).
 2. Store the credentials as Worker secrets:
 
 ```bash
@@ -84,6 +108,16 @@ This step is technically optional: without the secrets, uploads transparently fa
 ```bash
 pnpm run deploy
 ```
+
+Before building or uploading, this validates that:
+
+- `wrangler.jsonc` exists and is internally consistent.
+- the D1 id/name and R2 bucket exist in the active Cloudflare account.
+- `CLOUDFLARE_ACCOUNT_ID` (when exported) matches `vars.CF_ACCOUNT_ID`.
+- Access team/AUD values are present and well-formed; optional `ACCESS_APP_ID`/`ACCESS_POLICY_ID` pins are valid UUIDs.
+- when `CLOUDFLARE_API_TOKEN` is exported with Access permissions, the Access team domain, AUD, app id, and policy id also match live Cloudflare state.
+
+Foreign-looking or mismatched identifiers are errors. Permission/network limitations in optional remote checks are surfaced as warnings rather than silently ignored.
 
 Visit the Worker URL — Access should challenge you, and after signing in you'll land in your gallery. If you can reach the gallery but API calls return 401, recheck `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`; if they return 403, recheck that your Access email is seeded in D1. For scripted smoke checks after Access exists, use an Access service token or another explicitly bypassed monitoring path; a plain unauthenticated `curl` is expected to be stopped by the outer Access gate.
 
@@ -108,36 +142,44 @@ Give the Worker a Cloudflare API token and the Admin UI will push invites/remova
    pnpm exec wrangler secret put CLOUDFLARE_API_TOKEN
    ```
 
-The Worker finds your Access app by matching `ACCESS_AUD` and edits the first `allow` policy (the one this guide provisions). If that app has **several** allow policies, pin the target by setting `ACCESS_APP_ID` / `ACCESS_POLICY_ID` in your local `wrangler.jsonc`. Sync only manages **individually-listed** emails — members allowed via a domain or "everyone" rule are left untouched. A sync failure never blocks the membership change (D1 is authoritative); the UI surfaces a warning so you can reconcile in the dashboard.
+The Worker finds your Access app by matching `ACCESS_AUD` and edits the first `allow` policy (the one this guide creates). If that app has **several** allow policies, pin the target by setting `ACCESS_APP_ID` / `ACCESS_POLICY_ID` in the gitignored `wrangler.jsonc`. Sync only manages **individually-listed** emails — members allowed via a domain or "everyone" rule are left untouched. A sync failure never blocks the membership change (D1 is authoritative); the UI surfaces a warning so you can reconcile in the dashboard.
+
+## Troubleshooting
+
+- **`wrangler.jsonc does not exist`** — run `pnpm run setup` for a deployment, or `pnpm run config:init` for local-only development.
+- **multiple Cloudflare accounts** — export `CLOUDFLARE_ACCOUNT_ID=<32-hex-account-id>` so both setup and deploy validation know which account is intended.
+- **foreign database/account identifiers** — setup is protecting you from provisioning one account while pointing at another. Keep the foreign overlay as a backup if needed, copy `wrangler.template.jsonc` to `wrangler.jsonc`, and rerun setup.
+- **full deploy says Access is incomplete** — either finish step 3, or use `pnpm run deploy:bootstrap` for the single initial deploy that establishes the Worker URL.
+- **upgrading a pre-overlay checkout** — preserve your existing `wrangler.jsonc`; it is exactly the file path now used for the gitignored local overlay. If git treats it as a modify/delete conflict while pulling, keep the file in the working tree and remove it from the index (`git rm --cached wrangler.jsonc`) after resolving. Verify the values, then use `node scripts/setup/validate-config.mjs --offline` for static validation.
 
 ## Appendix: fully scripted deploys (CI or AI agents)
 
-Every step above is CLI- or API-driven, so the whole deployment can run unattended — in CI, or by handing this guide to a coding agent. The single manual prerequisite is a **bootstrap API token** ([dashboard → API tokens](https://dash.cloudflare.com/profile/api-tokens)) with account permissions: _Workers Scripts: Edit_, _Workers R2 Storage: Edit_, _D1: Edit_, _Access: Apps and Policies: Edit_, and — only if step 5 should be automated too — _Account API Tokens: Edit_.
+Every step above is CLI- or API-driven, so the whole deployment can run unattended — in CI, or by handing this guide to a coding agent. The single manual prerequisite is a **bootstrap API token** ([dashboard → API tokens](https://dash.cloudflare.com/profile/api-tokens)) with account permissions: _Workers Scripts: Edit_, _Workers R2 Storage: Edit_, _D1: Edit_, _Access: Apps and Policies: Edit_, _Access: Organizations: Read_ (or _Zero Trust: Read_, for the team-domain lookup), and — only if the R2 credential step should be automated too — _Account API Tokens: Edit_.
 
 ```bash
 export CLOUDFLARE_API_TOKEN=<bootstrap token>
 export CLOUDFLARE_ACCOUNT_ID=<account id>
 ```
 
-Wrangler reads both [environment variables](https://developers.cloudflare.com/workers/wrangler/system-environment-variables/) automatically — `pnpm run setup`, `pnpm run deploy`, `wrangler d1 execute`, and `wrangler secret put` (which accepts the value on stdin) all work without `wrangler login`.
+Wrangler reads both [environment variables](https://developers.cloudflare.com/workers/wrangler/system-environment-variables/) automatically — `pnpm run setup`, `pnpm run deploy:bootstrap`, `pnpm run deploy`, `wrangler d1 execute`, and `wrangler secret put` (which accepts the value on stdin) all work without `wrangler login`.
 
 A scripted run follows the same ordering as the manual flow:
 
-1. `pnpm run setup` — create/migrate R2 + D1 and write the fresh ids into local `wrangler.jsonc`.
-2. `pnpm run deploy` — create the Worker URL and smoke-check `/api/health` before the outer Access gate exists.
+1. `pnpm run setup` — create/migrate R2 + D1 and write the fresh ids into the gitignored `wrangler.jsonc`.
+2. `pnpm run deploy:bootstrap` — create the Worker URL and smoke-check `/api/health` before the outer Access gate exists.
 3. Create the Access app and policy through the API.
 4. Seed the first admin.
 5. Create/store the R2 upload credentials.
 6. Final `pnpm run deploy` and verify the authenticated browser flow (or use an Access service token for automated smoke checks).
 
-**Access via API** — create the app with an inline allow-list policy; the response carries the `aud` tag:
+**Access via API** — after the bootstrap deploy, create the app with an inline allow-list policy; the response carries the `aud` tag:
 
 ```bash
 # team domain for ACCESS_TEAM_DOMAIN:
 curl -s "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/organizations" \
   -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" # → result.auth_domain
 
-# the app; response → result.aud goes into ACCESS_AUD:
+# the app; response → result.aud goes into ACCESS_AUD in wrangler.jsonc:
 curl -s -X POST "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/access/apps" \
   -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
   --data '{
@@ -154,7 +196,7 @@ curl -s -X POST "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOU
   }'
 ```
 
-**R2 credentials via API** — [R2's S3 credentials are derived from an API token](https://developers.cloudflare.com/r2/api/tokens/): create a bucket-scoped token via `POST /accounts/{account_id}/tokens` (permission group _Workers R2 Storage Bucket Item Write_, scoped to `cf-mediashare-media`); then the S3 **access key id** is the token's `id` and the **secret access key** is the SHA-256 hex of the token's `value`:
+**R2 S3 credentials via API** — [R2's S3 credentials are derived from an API token](https://developers.cloudflare.com/r2/api/tokens/): create a bucket-scoped token via `POST /accounts/{account_id}/tokens` (permission group _Workers R2 Storage Bucket Item Write_, scoped to `cf-mediashare-media`); then the S3 **access key id** is the token's `id` and the **secret access key** is the SHA-256 hex of the token's `value`:
 
 ```bash
 printf '%s' "$TOKEN_ID"                                   | pnpm exec wrangler secret put R2_ACCESS_KEY_ID
@@ -163,7 +205,7 @@ printf '%s' "$TOKEN_VALUE" | shasum -a 256 | cut -d' ' -f1 | pnpm exec wrangler 
 
 Finish with `pnpm run deploy` (ships the Access vars) and verify the authenticated browser flow. `/api/health` is public inside the Worker, but once Access protects the hostname, automated checks need an Access service token or an explicit bypass policy.
 
-> There is also a [Deploy to Cloudflare button](https://developers.cloudflare.com/workers/platform/deploy-buttons/) flow that can clone public repos, but monorepo support is limited and this template intentionally keeps deployment-specific ids as placeholders. Access, seeding, and R2 setup still apply afterwards. Experimental — the wrangler path above is supported.
+> Cloudflare's Deploy to Cloudflare button flow is currently **unsupported** for this repository: the supported configuration is generated locally so fresh clones cannot carry another deployment's identifiers. Use the wrangler flow above.
 
 ## Costs
 

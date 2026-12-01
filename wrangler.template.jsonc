@@ -1,4 +1,9 @@
 {
+  // Committed template — copy it to the gitignored local overlay with
+  // `pnpm run config:init` or `pnpm run setup`, then edit only wrangler.jsonc.
+  // Never commit account ids, database ids, Access team/AUD values, or Access
+  // app/policy ids here; CI checks that this file stays depersonalized.
+  //
   // Single-Worker deployment: this Worker hosts the API, media serving, access
   // enforcement, AND serves the built web app (apps/web/dist) as static assets.
   // See DEVELOPMENT.md → "one Worker, not two deploys".
@@ -34,16 +39,14 @@
     },
   ],
 
-  // Metadata DB: users, groups, memberships, media. This file is a public
-  // template: keep deployment-specific ids local to your working copy/private
-  // fork and do not commit them upstream. `pnpm run setup` fills in the fresh
-  // `database_id` for your deployment, or paste the id from
-  // `wrangler d1 create cf-mediashare-db`.
+  // Metadata DB: users, groups, memberships, media. The zero UUID is a safe
+  // placeholder; `pnpm run setup` replaces it in the generated wrangler.jsonc
+  // with the database id provisioned in your own account.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "cf-mediashare-db",
-      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations",
     },
   ],
@@ -56,9 +59,9 @@
   //   CLOUDFLARE_API_TOKEN — Cloudflare API token with `Access: Apps and Policies:
   //   Edit`. Optional: when set, the admin UI syncs invites/removals into your
   //   Access allow-list; without it the admin UI manages D1 only (see DEPLOY.md).
-  // Access values come from your Cloudflare Zero Trust dashboard.
+  // Access values come from your Cloudflare Zero Trust dashboard and belong only
+  // in the generated wrangler.jsonc overlay, not in this committed template.
   "vars": {
-    // Fill these from your Cloudflare Zero Trust dashboard after the first deploy.
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": "",
     "MAX_UPLOAD_BYTES": "5368709120",
@@ -69,8 +72,8 @@
     // Must match r2_buckets[0].bucket_name above.
     "R2_BUCKET_NAME": "cf-mediashare-media",
     // Admin-UI Access sync (optional). Leave blank to auto-discover the Access
-    // app by ACCESS_AUD and its first `allow` policy; pin these only if that
-    // app has several allow policies or you'd rather skip discovery.
+    // app by ACCESS_AUD and its first `allow` policy; pin either value only when
+    // you need to disambiguate or would rather skip discovery.
     "ACCESS_APP_ID": "",
     "ACCESS_POLICY_ID": "",
   },

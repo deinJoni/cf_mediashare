@@ -33,6 +33,12 @@ jobs:
       - name: Verify Wrangler runs
         run: pnpm exec wrangler --version
 
+      - name: Check wrangler template stays depersonalized
+        run: pnpm run check:config-template
+
+      - name: Test setup config utilities
+        run: pnpm test
+
       - name: Typecheck
         run: pnpm typecheck
 

@@ -2,9 +2,10 @@
 /**
  * One-shot provisioning for a fresh Cloudflare account.
  *
- * Creates the R2 bucket and D1 database, writes the D1 id + account id into
- * wrangler.jsonc, applies migrations, and sets the bucket CORS rules needed for
- * direct-to-R2 browser uploads. Idempotent: re-running skips what exists.
+ * Creates the R2 bucket and D1 database, writes the D1 id + account id into the
+ * gitignored wrangler.jsonc overlay, applies migrations, and sets the bucket
+ * CORS rules needed for direct-to-R2 browser uploads. Idempotent: re-running
+ * skips what exists, but refuses values that belong to another account.
  *
  *   pnpm run setup                          # provision + migrate (remote)
  *   pnpm run setup --local                  # also migrate the local dev D1
@@ -12,36 +13,30 @@
  *
  * Requires: `wrangler login` (or CLOUDFLARE_API_TOKEN) beforehand.
  */
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { fileURLToPath } from 'node:url'
-import { dirname, join, resolve } from 'node:path'
-
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const repoRoot = resolve(__dirname, '../..')
-const wranglerConfigPath = resolve(repoRoot, 'wrangler.jsonc')
-
-const R2_BUCKET = 'cf-mediashare-media'
-const D1_NAME = 'cf-mediashare-db'
-const ID_PLACEHOLDER = 'REPLACE_WITH_YOUR_D1_DATABASE_ID'
+import { join } from 'node:path'
+import {
+  databaseIdOf,
+  ensureLocalConfig,
+  extractConfigValues,
+  foreignConfigProblems,
+  isBlank,
+  isPlaceholderDatabaseId,
+  localConfigPath,
+  r2BucketListIncludes,
+  readConfig,
+  replaceConfigStringField,
+  validateStaticConfig,
+  wrangler,
+  writeConfig,
+} from './config-utils.mjs'
 
 const withLocal = process.argv.includes('--local')
 const originFlag = process.argv.indexOf('--origin')
 const corsOrigin = originFlag !== -1 ? process.argv[originFlag + 1] : '*'
-
-/** Run wrangler, capturing stdout. Returns { ok, stdout, stderr }. */
-function wrangler(args, { capture = true } = {}) {
-  const res = spawnSync('pnpm', ['exec', 'wrangler', ...args], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    stdio: capture ? 'pipe' : 'inherit',
-  })
-  return {
-    ok: res.status === 0,
-    stdout: res.stdout ?? '',
-    stderr: res.stderr ?? '',
-  }
+if (originFlag !== -1 && (!corsOrigin || corsOrigin.startsWith('--'))) {
+  die('Pass an origin value after --origin, for example `--origin https://photos.example.com`.')
 }
 
 function log(msg) {
@@ -53,17 +48,99 @@ function die(msg, detail) {
   process.exit(1)
 }
 
-// --- R2 bucket -------------------------------------------------------------
-function ensureBucket() {
-  log(`Ensuring R2 bucket "${R2_BUCKET}"`)
-  const list = wrangler(['r2', 'bucket', 'list'])
-  if (list.ok && list.stdout.includes(R2_BUCKET)) {
+// --- Authentication / account selection ------------------------------------
+function whoami() {
+  const res = wrangler(['whoami', '--json'], { configPath: null })
+  try {
+    return JSON.parse(res.stdout.trim())
+  } catch {
+    return null
+  }
+}
+
+function requireAccountId() {
+  const rawEnvAccountId = process.env.CLOUDFLARE_ACCOUNT_ID
+  if (rawEnvAccountId && !/^[0-9a-f]{32}$/i.test(rawEnvAccountId)) {
+    die(
+      `CLOUDFLARE_ACCOUNT_ID is set to "${rawEnvAccountId}", which is not a 32-character hexadecimal account id.`,
+      'Fix or unset CLOUDFLARE_ACCOUNT_ID, then re-run `pnpm run setup`.',
+    )
+  }
+  const envAccountId = rawEnvAccountId || undefined
+  const identity = whoami()
+  if (!identity?.loggedIn) {
+    die(
+      'Wrangler is not authenticated, so setup cannot determine which Cloudflare account to provision.',
+      'Run `pnpm exec wrangler login`, or export CLOUDFLARE_API_TOKEN (and CLOUDFLARE_ACCOUNT_ID when the token can access multiple accounts).',
+    )
+  }
+
+  const accounts = Array.isArray(identity.accounts) ? identity.accounts : []
+  if (envAccountId) {
+    if (accounts.length > 0 && !accounts.some((account) => account.id === envAccountId)) {
+      die(
+        `CLOUDFLARE_ACCOUNT_ID (${envAccountId}) is not one of the accounts available to these credentials.`,
+        `Available accounts: ${accounts.map((account) => `${account.name} (${account.id})`).join(', ') || '(none listed)'}`,
+      )
+    }
+    return envAccountId
+  }
+
+  if (accounts.length === 1) {
+    const accountId = accounts[0].id
+    if (/^[0-9a-f]{32}$/i.test(accountId ?? '')) return accountId
+    die(
+      'Wrangler authenticated, but setup could not parse a valid account id from `wrangler whoami --json`.',
+      'Export CLOUDFLARE_ACCOUNT_ID explicitly, then re-run `pnpm run setup`.',
+    )
+  }
+  if (accounts.length === 0) {
+    die(
+      'The authenticated credentials do not list any Cloudflare accounts.',
+      'Export CLOUDFLARE_ACCOUNT_ID for the account you want to provision, then re-run `pnpm run setup`.',
+    )
+  }
+
+  die(
+    'These credentials can access multiple Cloudflare accounts; setup will not guess which one to use.',
+    `Export CLOUDFLARE_ACCOUNT_ID first. Available accounts: ${accounts
+      .map((account) => `${account.name} (${account.id})`)
+      .join(', ')}`,
+  )
+}
+
+// --- Remote state ------------------------------------------------------------
+function listD1Databases() {
+  const res = wrangler(['d1', 'list', '--json'], { configPath: null })
+  if (!res.ok) {
+    die(
+      'Could not list D1 databases, so setup cannot safely validate whether wrangler.jsonc belongs to this account.',
+      res.stderr.trim() || res.stdout.trim(),
+    )
+  }
+  try {
+    const databases = JSON.parse(res.stdout)
+    if (!Array.isArray(databases)) throw new Error('expected a JSON array')
+    return databases
+  } catch {
+    die('Could not parse `wrangler d1 list --json` output.', res.stdout)
+  }
+}
+
+function ensureBucket(bucketName) {
+  log(`Ensuring R2 bucket "${bucketName}"`)
+  const list = wrangler(['r2', 'bucket', 'list'], { configPath: null })
+  if (list.ok && r2BucketListIncludes(list.stdout, bucketName)) {
     process.stdout.write('  already exists — skipping\n')
     return
   }
-  const create = wrangler(['r2', 'bucket', 'create', R2_BUCKET])
-  if (!create.ok && !/already (exists|owned)/i.test(create.stderr)) {
-    die(`Failed to create R2 bucket "${R2_BUCKET}"`, create.stderr)
+  const create = wrangler(['r2', 'bucket', 'create', bucketName], { configPath: null })
+  if (!create.ok) {
+    if (/already (exists|owned)/i.test(create.stderr)) {
+      process.stdout.write('  already exists — skipping\n')
+      return
+    }
+    die(`Failed to create R2 bucket "${bucketName}"`, create.stderr)
   }
   process.stdout.write('  created\n')
 }
@@ -73,8 +150,8 @@ function ensureBucket() {
 // answer CORS preflights. This is not a data-exposure surface: the bucket stays
 // private and only signed URLs grant access — CORS merely lets the browser send
 // the PUT. Pass --origin to pin it to your app origin instead of "*".
-function setBucketCors() {
-  log(`Setting CORS rules on "${R2_BUCKET}" (origin: ${corsOrigin})`)
+function setBucketCors(bucketName) {
+  log(`Setting CORS rules on "${bucketName}" (origin: ${corsOrigin})`)
   const rules = {
     rules: [
       {
@@ -92,12 +169,14 @@ function setBucketCors() {
   const file = join(tmp, 'cors.json')
   writeFileSync(file, JSON.stringify(rules, null, 2))
   try {
-    const res = wrangler(['r2', 'bucket', 'cors', 'set', R2_BUCKET, '--file', file, '--force'])
+    const res = wrangler(['r2', 'bucket', 'cors', 'set', bucketName, '--file', file, '--force'], {
+      configPath: null,
+    })
     if (!res.ok) {
       // Non-fatal: uploads still work via the Worker proxy fallback without CORS.
       process.stdout.write(
         `  ⚠ could not set CORS (${res.stderr.trim().split('\n')[0]}) — set it later:\n` +
-          `    pnpm exec wrangler r2 bucket cors set ${R2_BUCKET} --file <rules.json>\n`,
+          `    pnpm exec wrangler r2 bucket cors set ${bucketName} --file <rules.json>\n`,
       )
       return
     }
@@ -107,106 +186,166 @@ function setBucketCors() {
   }
 }
 
-// --- D1 database -----------------------------------------------------------
-function findExistingD1Id() {
-  const res = wrangler(['d1', 'list', '--json'])
-  if (!res.ok) return null
-  try {
-    const dbs = JSON.parse(res.stdout)
-    const match = dbs.find((d) => d.name === D1_NAME)
-    return match ? (match.uuid ?? match.database_id ?? null) : null
-  } catch {
-    return null
+function ensureD1(databaseName, databases) {
+  log(`Ensuring D1 database "${databaseName}"`)
+  const existing = databases.find((database) => database.name === databaseName)
+  const existingId = existing ? databaseIdOf(existing) : null
+  if (existingId) {
+    process.stdout.write(`  already exists (${existingId}) — skipping\n`)
+    return existingId
   }
-}
 
-function ensureD1() {
-  log(`Ensuring D1 database "${D1_NAME}"`)
-  const existing = findExistingD1Id()
-  if (existing) {
-    process.stdout.write(`  already exists (${existing}) — skipping\n`)
-    return existing
-  }
-  const create = wrangler(['d1', 'create', D1_NAME])
-  if (!create.ok) die(`Failed to create D1 database "${D1_NAME}"`, create.stderr)
-  const id = (create.stdout.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/) ||
-    [])[0]
+  const create = wrangler(['d1', 'create', databaseName], { configPath: null })
+  if (!create.ok) die(`Failed to create D1 database "${databaseName}"`, create.stderr)
+  const id = (create.stdout.match(
+    /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i,
+  ) || [])[0]
   if (!id) die('Created D1 but could not parse its database_id from output', create.stdout)
   process.stdout.write(`  created (${id})\n`)
   return id
 }
 
-// --- Account id -------------------------------------------------------------
-function findAccountId() {
-  if (process.env.CLOUDFLARE_ACCOUNT_ID) return process.env.CLOUDFLARE_ACCOUNT_ID
-  const res = wrangler(['whoami'])
-  if (!res.ok) return null
-  const id = (res.stdout.match(/\b[0-9a-f]{32}\b/) || [])[0]
-  return id ?? null
+// --- Validation --------------------------------------------------------------
+function dieIfForeignConfig(problems) {
+  if (problems.length === 0) return
+  die(
+    'wrangler.jsonc contains identifiers that do not belong to the active Cloudflare account; refusing to provision or overwrite them.',
+    [
+      ...problems.map((problem) => `  - ${problem}`),
+      '',
+      'This usually means the local overlay was copied from another deployment. To provision this account cleanly, preserve the old overlay and start from the template:',
+      '  mv wrangler.jsonc wrangler.jsonc.backup',
+      '  cp wrangler.template.jsonc wrangler.jsonc',
+      '  pnpm run setup',
+      "If you meant to use the original deployment instead, authenticate wrangler to that deployment's Cloudflare account.",
+    ].join('\n'),
+  )
 }
 
-// --- Patch wrangler.jsonc --------------------------------------------------
-/** Replace `placeholder` with `replacement` in wrangler.jsonc, idempotently. */
-function writeConfigValue(label, placeholder, replacement) {
-  const raw = readFileSync(wranglerConfigPath, 'utf8')
-  if (raw.includes(replacement)) {
-    process.stdout.write(`  wrangler.jsonc already has the ${label}\n`)
-    return
-  }
-  if (!raw.includes(placeholder)) {
-    process.stdout.write(
-      `  wrangler.jsonc has a different ${label} already — leaving it. ` +
-        `Expected to write: ${replacement}\n`,
+function validateLocalShape(config) {
+  const check = validateStaticConfig(config, {
+    requireAccess: false,
+    requireProvisioned: false,
+  })
+  if (check.errors.length > 0) {
+    die(
+      'wrangler.jsonc is internally inconsistent; fix it before provisioning.',
+      check.errors.map((error) => `  - ${error}`).join('\n'),
     )
-    return
   }
-  writeFileSync(wranglerConfigPath, raw.replace(placeholder, replacement))
-  process.stdout.write(`  wrote ${label} into wrangler.jsonc\n`)
+  return check.values
 }
 
-// --- Migrations ------------------------------------------------------------
-function applyMigrations() {
+// --- Patch wrangler.jsonc ----------------------------------------------------
+function writeProvisionedValues(databaseId, accountId) {
+  const { raw, config } = readConfig(localConfigPath)
+  const values = extractConfigValues(config)
+  let next = raw
+  const wrote = []
+
+  if (values.databaseId !== databaseId) {
+    if (!isPlaceholderDatabaseId(values.databaseId)) {
+      die(
+        `Refusing to replace existing database_id ${values.databaseId} with ${databaseId}.`,
+        'Resolve the foreign/ambiguous database configuration shown above before re-running setup.',
+      )
+    }
+    next = replaceConfigStringField(next, 'database_id', databaseId, localConfigPath)
+    wrote.push('database_id')
+  }
+
+  if (values.accountId !== accountId) {
+    if (!isBlank(values.accountId)) {
+      die(
+        `Refusing to replace existing CF_ACCOUNT_ID ${values.accountId} with ${accountId}.`,
+        'Resolve the foreign account configuration shown above before re-running setup.',
+      )
+    }
+    next = replaceConfigStringField(next, 'CF_ACCOUNT_ID', accountId, localConfigPath)
+    wrote.push('CF_ACCOUNT_ID')
+  }
+
+  writeConfig(localConfigPath, next)
+  process.stdout.write(
+    wrote.length > 0
+      ? `  wrote ${wrote.join(' + ')} into wrangler.jsonc\n`
+      : '  wrangler.jsonc already has the provisioned ids\n',
+  )
+}
+
+function validateProvisionedConfig() {
+  const { config } = readConfig(localConfigPath)
+  const check = validateStaticConfig(config, {
+    requireAccess: false,
+    requireProvisioned: true,
+  })
+  if (check.errors.length > 0) {
+    die(
+      'Provisioning finished, but the resulting wrangler.jsonc failed validation.',
+      check.errors.map((error) => `  - ${error}`).join('\n'),
+    )
+  }
+}
+
+// --- Migrations --------------------------------------------------------------
+function applyMigrations(databaseName) {
   log('Applying D1 migrations (remote)')
-  const remote = wrangler(['d1', 'migrations', 'apply', D1_NAME, '--remote'], { capture: false })
+  const remote = wrangler(['d1', 'migrations', 'apply', databaseName, '--remote'], {
+    capture: false,
+  })
   if (!remote.ok) die('Remote migrations failed')
 
   if (withLocal) {
     log('Applying D1 migrations (local)')
-    const local = wrangler(['d1', 'migrations', 'apply', D1_NAME, '--local'], { capture: false })
+    const local = wrangler(['d1', 'migrations', 'apply', databaseName, '--local'], {
+      capture: false,
+    })
     if (!local.ok) die('Local migrations failed')
   }
 }
 
-// --- Run -------------------------------------------------------------------
+// --- Run ----------------------------------------------------------------------
 log('cf-mediashare provisioning')
-ensureBucket()
-setBucketCors()
-const d1Id = ensureD1()
-writeConfigValue('database_id', ID_PLACEHOLDER, d1Id)
-const accountId = findAccountId()
-if (accountId) {
-  log('Writing account id (CF_ACCOUNT_ID) into wrangler.jsonc')
-  writeConfigValue('CF_ACCOUNT_ID', '"CF_ACCOUNT_ID": ""', `"CF_ACCOUNT_ID": "${accountId}"`)
-} else {
-  log('⚠ Could not determine your account id — set vars.CF_ACCOUNT_ID in wrangler.jsonc manually')
+try {
+  ensureLocalConfig()
+} catch (error) {
+  die(error instanceof Error ? error.message : String(error))
 }
-applyMigrations()
+
+let initial
+try {
+  initial = readConfig(localConfigPath)
+} catch (error) {
+  die(error instanceof Error ? error.message : String(error))
+}
+const values = validateLocalShape(initial.config)
+const accountId = requireAccountId()
+const databases = listD1Databases()
+dieIfForeignConfig(foreignConfigProblems(values, accountId, databases))
+
+ensureBucket(values.bucketName)
+setBucketCors(values.bucketName)
+const databaseId = ensureD1(values.databaseName, databases)
+writeProvisionedValues(databaseId, accountId)
+validateProvisionedConfig()
+applyMigrations(values.databaseName)
 
 log('Done.')
 process.stdout.write(
   [
     'Next steps:',
-    '  1. Run pnpm run deploy once so the Worker URL exists.',
-    '  2. Configure Cloudflare Access for that URL in the Zero Trust dashboard (see DEPLOY.md),',
-    '     then set ACCESS_TEAM_DOMAIN + ACCESS_AUD in your local wrangler.jsonc.',
-    '  3. Seed the first admin/group: copy scripts/setup/seed.example.sql → seed.sql, edit, then',
-    '     wrangler d1 execute cf-mediashare-db --remote --file scripts/setup/seed.sql',
-    '  4. Create an R2 API token (Object Read & Write, scoped to this bucket) so uploads go',
+    '  1. Run the first pre-Access deploy to establish the workers.dev URL:',
+    '       pnpm run deploy:bootstrap',
+    '  2. Configure Cloudflare Access in the Zero Trust dashboard (see DEPLOY.md), then set',
+    '     ACCESS_TEAM_DOMAIN + ACCESS_AUD in the gitignored wrangler.jsonc overlay.',
+    '  3. Create an R2 API token (Object Read & Write, scoped to this bucket) so uploads go',
     '     directly to R2 instead of through the Worker:',
     '       pnpm exec wrangler secret put R2_ACCESS_KEY_ID',
     '       pnpm exec wrangler secret put R2_SECRET_ACCESS_KEY',
     '     (Optional — without them, uploads proxy through the Worker.)',
-    '  5. Run pnpm run deploy again to ship the Access config.',
+    `  4. Seed groups + members: copy scripts/setup/seed.example.sql → seed.sql, edit, then`,
+    `     wrangler d1 execute ${values.databaseName} --remote --file scripts/setup/seed.sql`,
+    '  5. pnpm run deploy',
     '',
   ].join('\n'),
 )
