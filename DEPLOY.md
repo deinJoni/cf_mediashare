@@ -5,7 +5,7 @@ Clone → working deployment in your own Cloudflare account. (Polished further i
 ## Prerequisites
 
 - A Cloudflare account.
-- Node 20+ and pnpm 10+.
+- Node.js 22+ and pnpm 10+. The repo's `.nvmrc` selects Node 22, the minimum supported major.
 - `wrangler login` completed (or `CLOUDFLARE_API_TOKEN` exported).
 
 ## 1. Provision resources

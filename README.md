@@ -39,6 +39,8 @@ wrangler.jsonc   Bindings & vars (no secrets committed)
 
 ## Quick start (local)
 
+Requires Node.js 22+ and pnpm 10+. If you use nvm, `nvm use` selects Node 22, the repo's minimum supported major, from `.nvmrc`.
+
 ```bash
 pnpm install
 pnpm migrate:local    # create the local D1 schema
@@ -53,7 +55,7 @@ Local dev uses an Access **stub** (`DEV_STUB_ACCESS`) so you don't need Zero Tru
 
 The full walkthrough with every dashboard click lives in [`DEPLOY.md`](./DEPLOY.md); this is the shape of it.
 
-**Prerequisites:** a Cloudflare account, Node 20+, pnpm 10+.
+**Prerequisites:** a Cloudflare account, Node.js 22+, pnpm 10+.
 
 ```bash
 # 1. Provision — R2 bucket + CORS, D1 + migrations; writes the ids into wrangler.jsonc
@@ -104,9 +106,9 @@ Cloudflare's [Deploy buttons](https://developers.cloudflare.com/workers/platform
 | `pnpm typecheck`                         | Typecheck all packages                 |
 | `pnpm lint`                              | Lint all packages                      |
 | `pnpm format`                            | Prettier write                         |
-| `pnpm run setup`                             | Provision R2 + CORS + D1 + migrations  |
+| `pnpm run setup`                         | Provision R2 + CORS + D1 + migrations  |
 | `pnpm migrate:local` / `pnpm seed:local` | Local D1 schema / example data         |
-| `pnpm run deploy`                            | Build + `wrangler deploy`              |
+| `pnpm run deploy`                        | Build + `wrangler deploy`              |
 
 ## License
 
