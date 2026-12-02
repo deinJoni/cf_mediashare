@@ -6,8 +6,9 @@
   "scripts": {
     "dev": "node ../../scripts/setup/ensure-config.mjs && node ../../scripts/setup/wait-for-web-dist.mjs && wrangler dev --config ../../wrangler.jsonc",
     "deploy": "node ../../scripts/setup/validate-config.mjs && wrangler deploy --config ../../wrangler.jsonc",
-    "typecheck": "tsc --noEmit",
-    "lint": "eslint src"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "lint": "eslint src test vitest.config.ts",
+    "test": "vitest run"
   },
   "dependencies": {
     "@cf-mediashare/shared": "workspace:*",
@@ -16,6 +17,9 @@
     "jose": "^6.2.18"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261129.1"
+    "@cloudflare/vitest-pool-workers": "0.23.0",
+    "@cloudflare/workers-types": "^5.20261129.1",
+    "@types/node": "22.20.7",
+    "vitest": "4.1.12"
   }
 }
