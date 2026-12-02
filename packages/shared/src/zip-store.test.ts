@@ -279,7 +279,173 @@ describe('zipPlannedSize', () => {
   })
 })
 
-// --- zip64 structural layout ----------------------------------------------------
+// --- backpressure ---------------------------------------------------------------
+
+describe('zipStore backpressure', () => {
+  const CHUNK = 64 * 1024
+
+  /**
+   * A body that produces `total` bytes in CHUNK-sized pieces and counts how
+   * many bytes it was asked for. Being pull-driven, it only produces when the
+   * zip writer actually reads — so `produced` tracks upstream consumption.
+   */
+  function countedBody(total: number): {
+    body: ReadableStream<Uint8Array>
+    stats: { produced: number }
+  } {
+    const stats = { produced: 0 }
+    let remaining = total
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (remaining <= 0) {
+          c.close()
+          return
+        }
+        const n = Math.min(CHUNK, remaining)
+        remaining -= n
+        stats.produced += n
+        c.enqueue(new Uint8Array(n))
+      },
+    })
+    return { body, stats }
+  }
+
+  it('does not outrun a stalled consumer: production stays bounded and stops', async () => {
+    // 100 MiB of supply; the consumer reads two chunks and then never again.
+    const { body, stats } = countedBody(100 * 1024 * 1024)
+    const zip = zipStore([{ name: 'big.bin', sizeBytes: 100 * 1024 * 1024, body }])
+    const reader = zip.getReader()
+    await reader.read()
+    await reader.read()
+
+    // Let production run as far as it can. With real backpressure it
+    // quiesces within a few microtasks; a broken writer draining the body
+    // would never quiesce, which both the stability loop and the bound catch.
+    let prev = -1
+    for (let i = 0; i < 30 && stats.produced !== prev; i++) {
+      prev = stats.produced
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    // The output queue (512 KiB) plus at most a couple of in-flight/body-
+    // queue chunks is the ceiling — far below the 100 MiB supply.
+    expect(stats.produced).toBeLessThan(2 * 1024 * 1024)
+    // Production fully stopped rather than merely slowing down.
+    expect(stats.produced).toBe(prev)
+    await reader.cancel()
+  })
+
+  it('throttles a fast producer to the pace of a slow consumer', async () => {
+    const { body, stats } = countedBody(8 * 1024 * 1024)
+    const zip = zipStore([{ name: 'big.bin', sizeBytes: 8 * 1024 * 1024, body }])
+    const reader = zip.getReader()
+    // Read a few chunks slowly, watching the gap between what the producer
+    // was asked for and what the consumer actually received.
+    let consumed = 0
+    for (let i = 0; i < 3; i++) {
+      const { done, value } = await reader.read()
+      if (done) break
+      consumed += value.byteLength
+      await new Promise((r) => setTimeout(r, 5))
+    }
+    // Producer runs ahead only by the bounded queue depth, not by design.
+    expect(stats.produced - consumed).toBeLessThan(2 * 1024 * 1024)
+    await reader.cancel()
+  })
+
+  it('cancel propagates to the in-flight entry body and the entries iterator', async () => {
+    let bodyCancelled = false
+    let iteratorReturned = false
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        c.enqueue(new Uint8Array(CHUNK))
+      },
+      cancel() {
+        bodyCancelled = true
+      },
+    })
+    async function* entries(): AsyncIterable<ZipEntryInput> {
+      try {
+        yield { name: 'x.bin', sizeBytes: 10 * 1024 * 1024, body }
+      } finally {
+        iteratorReturned = true
+      }
+    }
+    const reader = zipStore(entries()).getReader()
+    await reader.read()
+    await reader.cancel()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(bodyCancelled).toBe(true)
+    expect(iteratorReturned).toBe(true)
+  })
+
+  it('streams multi-entry archives to a slow consumer without stalling', async () => {
+    // Exercises the drain/refill machinery: every consumer read must retrigger
+    // production or this deadlocks and times out. Many small chunks force many
+    // refill cycles; comparing against the fast-collected reference proves the
+    // pacing never distorts the byte stream.
+    const makeEntries = () =>
+      [0, 1, 2].map((n) => {
+        let remaining = 300 * 1024
+        return {
+          name: `f${n}.bin`,
+          sizeBytes: 300 * 1024,
+          modifiedAt: new Date('2024-03-15T10:30:00Z'),
+          body: new ReadableStream<Uint8Array>({
+            pull(c) {
+              if (remaining <= 0) {
+                c.close()
+                return
+              }
+              const len = Math.min(8192, remaining)
+              remaining -= len
+              c.enqueue(new Uint8Array(len).fill(n + 1))
+            },
+          }),
+        }
+      })
+
+    const reference = await collect(zipStore(makeEntries()))
+
+    const reader = zipStore(makeEntries()).getReader()
+    const parts: Uint8Array[] = []
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      parts.push(value)
+      await new Promise((r) => setTimeout(r, 0)) // pace the consumer
+    }
+    const total = parts.reduce((sum, p) => sum + p.byteLength, 0)
+    const slow = new Uint8Array(total)
+    let at = 0
+    for (const p of parts) {
+      slow.set(p, at)
+      at += p.byteLength
+    }
+    expect(slow).toEqual(reference)
+    expect(slow.byteLength).toBe(
+      zipPlannedSize([0, 1, 2].map((n) => ({ name: `f${n}.bin`, sizeBytes: 300 * 1024 }))),
+    )
+  })
+
+  it('skips zero-length body chunks without corrupting the stream', async () => {
+    const content = enc.encode('content around empty chunks')
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(content.subarray(0, 7))
+        c.enqueue(new Uint8Array(0)) // empty chunks must not appear in the output
+        c.enqueue(new Uint8Array(0))
+        c.enqueue(content.subarray(7))
+        c.close()
+      },
+    })
+    const bytes = await collect(zipStore([{ name: 'a.txt', sizeBytes: content.length, body }]))
+    // Planned size accounts for the real content only; exactness would break
+    // if zero-length chunks shifted the layout.
+    expect(bytes.byteLength).toBe(zipPlannedSize([{ name: 'a.txt', sizeBytes: content.length }]))
+    const cd = parseCentralDirectory(bytes)
+    expect(cd).toHaveLength(1)
+  })
+})
 
 describe('zipStore zip64 structure', () => {
   // A real 4 GiB body is impractical in a unit test, but the zip64 decision is
