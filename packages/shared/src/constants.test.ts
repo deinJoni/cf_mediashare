@@ -3,7 +3,9 @@ import {
   ALLOWED_IMAGE_TYPES,
   ALLOWED_ORIGINAL_TYPES,
   ALLOWED_VIDEO_TYPES,
+  ARCHIVE_PLAN_TTL_SECONDS,
   DISPLAY_MAX_PX,
+  groupArchiveUrl,
   THUMB_MAX_PX,
   uploadProxyUrl,
 } from './constants.js'
@@ -33,5 +35,19 @@ describe('uploadProxyUrl', () => {
     const groupId = 'a/b%c?d#e f'
     const encodedSegment = uploadProxyUrl(groupId, 'media-id', 'thumb.jpg').split('/')[3]
     expect(decodeURIComponent(encodedSegment ?? '')).toBe(groupId)
+  })
+})
+
+describe('archive plan constants', () => {
+  it('pins the documented one-day snapshot plan lifetime', () => {
+    expect(ARCHIVE_PLAN_TTL_SECONDS).toBe(24 * 60 * 60)
+  })
+})
+
+describe('groupArchiveUrl', () => {
+  it('carries the opaque snapshot plan token as an encoded query parameter', () => {
+    expect(groupArchiveUrl('family group', 'plan/with?reserved#chars', 3)).toBe(
+      '/api/groups/family%20group/archive?plan=plan%2Fwith%3Freserved%23chars&part=3',
+    )
   })
 })

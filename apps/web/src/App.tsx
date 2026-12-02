@@ -2,8 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ALLOWED_ORIGINAL_TYPES,
   ARCHIVE_MAX_SELECTION_IDS,
+  ARCHIVE_PART_MAX_BYTES,
   groupArchiveSelectionUrl,
   groupArchiveUrl,
+  partitionArchive,
   type ArchiveInfoResponse,
   type Media,
   type MeResponse,
@@ -22,7 +24,7 @@ import { Lightbox } from './components/Lightbox.js'
 import { ToastShelf, useToasts } from './components/Toasts.js'
 import { UploadPanel } from './components/UploadPanel.js'
 import { canClientZip, downloadClientZip, isPickerAbort } from './lib/archive.js'
-import { formatBytes } from './lib/format.js'
+import { formatBytes, formatDate } from './lib/format.js'
 import { useUploader } from './lib/uploader.js'
 
 /** Hand a same-origin URL to the browser's download manager (mobile worker-zip path). */
@@ -346,18 +348,34 @@ export function App() {
     if (selectedGroupId === null) return
     const items = gallery.items.filter((m) => selectedIds.has(m.id))
     if (items.length === 0) return
+
+    // Keep selection semantics uniform across the desktop client-side zip and
+    // the worker-side fallback: both are one bounded zip. A single oversized
+    // original remains allowed because partitionArchive treats it as
+    // indivisible; multi-item selections that would spill into another part
+    // must be narrowed instead of producing an unbounded archive.
+    const exceedsCount = items.length > ARCHIVE_MAX_SELECTION_IDS
+    const exceedsBytes = partitionArchive(items, (m) => m.sizeBytes).length > 1
+    if (exceedsCount || exceedsBytes) {
+      const reasons: string[] = []
+      if (exceedsCount) reasons.push(`it has more than ${ARCHIVE_MAX_SELECTION_IDS} items`)
+      if (exceedsBytes) {
+        reasons.push(
+          `it does not fit the ${formatBytes(ARCHIVE_PART_MAX_BYTES)} single-archive byte budget`,
+        )
+      }
+      pushToast(
+        `Selection too large: ${reasons.join(' and ')}. ` +
+          'Pick fewer items, or use Download all which is already split into parts.',
+      )
+      return
+    }
+
     if (canClientZip()) {
       await runClientZip(items, `${groupName}-selection.zip`)
       return
     }
-    // Worker-zip path (mobile/Safari/Firefox): ids ride in the URL, capped.
-    if (items.length > ARCHIVE_MAX_SELECTION_IDS) {
-      pushToast(
-        `On this browser a selection download is capped at ${ARCHIVE_MAX_SELECTION_IDS} items — ` +
-          'pick fewer, or use Download all which streams in parts.',
-      )
-      return
-    }
+    // Worker-zip path (mobile/Safari/Firefox): ids ride in the URL.
     triggerBrowserDownload(
       groupArchiveSelectionUrl(
         selectedGroupId,
@@ -434,7 +452,7 @@ export function App() {
       if (info.parts.length === 0) {
         pushToast('Nothing to download yet')
       } else if (info.parts.length === 1) {
-        triggerBrowserDownload(groupArchiveUrl(selectedGroupId, 1))
+        triggerBrowserDownload(groupArchiveUrl(selectedGroupId, info.planId, 1))
       } else {
         setArchiveMenu(info)
       }
@@ -479,13 +497,13 @@ export function App() {
                   <div className="download-menu" role="menu">
                     <p className="download-menu-head">
                       {archiveMenu.itemCount} items · {formatBytes(archiveMenu.totalBytes)} — grab
-                      each part:
+                      each part before {formatDate(archiveMenu.expiresAt)}:
                     </p>
                     {archiveMenu.parts.map((p) => (
                       <a
                         key={p.part}
                         className="download-part"
-                        href={groupArchiveUrl(selectedGroupId, p.part)}
+                        href={groupArchiveUrl(selectedGroupId, archiveMenu.planId, p.part)}
                         download
                       >
                         Part {p.part} of {archiveMenu.parts.length} · {p.itemCount} items ·{' '}
