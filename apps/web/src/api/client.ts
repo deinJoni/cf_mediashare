@@ -120,7 +120,7 @@ export function presignUpload(
   })
 }
 
-/** `GET /api/groups/:groupId/archive/info` — the bounded-part download plan (F6). */
+/** `GET /api/groups/:groupId/archive/info` — materialize the bounded-part snapshot plan (F6). */
 export function getArchiveInfo(groupId: string): Promise<ArchiveInfoResponse> {
   return request(groupArchiveInfoUrl(groupId), ArchiveInfoResponseSchema)
 }

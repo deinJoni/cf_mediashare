@@ -5,6 +5,11 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  ARCHIVE_PLAN_EXPIRED_ERROR,
+  ARCHIVE_PLAN_NOT_FOUND_ERROR,
+  ARCHIVE_SELECTION_BYTE_LIMIT_ERROR,
+  ARCHIVE_SELECTION_COUNT_LIMIT_ERROR,
+  ArchiveInfoResponseSchema,
   CreateMediaRequestSchema,
   CreateUserRequestSchema,
   HealthResponseSchema,
@@ -119,6 +124,31 @@ describe('CreateMediaRequestSchema', () => {
     expect(
       CreateMediaRequestSchema.safeParse({ ...valid, caption: 'x'.repeat(1000) }).success,
     ).toBe(true)
+  })
+})
+
+describe('ArchiveInfoResponseSchema', () => {
+  const validPlan = {
+    planId: '0001796300067400-728b47e0-6660-49ba-8b99-b052b07ff717',
+    expiresAt: '2026-12-03T12:00:00.000Z',
+    itemCount: 2,
+    totalBytes: 20,
+    parts: [{ part: 1, itemCount: 2, bytes: 20, zipBytes: 200 }],
+  }
+
+  it('requires the opaque plan token and expiry that part downloads depend on', () => {
+    expect(ArchiveInfoResponseSchema.safeParse(validPlan).success).toBe(true)
+    expect(ArchiveInfoResponseSchema.safeParse({ ...validPlan, planId: '' }).success).toBe(false)
+    expect(ArchiveInfoResponseSchema.safeParse({ ...validPlan, expiresAt: '' }).success).toBe(false)
+    const { planId: _planId, ...withoutPlanId } = validPlan
+    expect(ArchiveInfoResponseSchema.safeParse(withoutPlanId).success).toBe(false)
+  })
+
+  it('pins the machine-readable archive limit and plan error codes', () => {
+    expect(ARCHIVE_SELECTION_COUNT_LIMIT_ERROR).toBe('archive_selection_count_limit_exceeded')
+    expect(ARCHIVE_SELECTION_BYTE_LIMIT_ERROR).toBe('archive_selection_byte_limit_exceeded')
+    expect(ARCHIVE_PLAN_NOT_FOUND_ERROR).toBe('archive_plan_not_found')
+    expect(ARCHIVE_PLAN_EXPIRED_ERROR).toBe('archive_plan_expired')
   })
 })
 

@@ -55,8 +55,16 @@ export const PRESIGN_EXPIRY_SECONDS = 3600
 export const ARCHIVE_PART_MAX_BYTES = 0xf0000000
 export const ARCHIVE_PART_MAX_ITEMS = 500
 /**
+ * Materialized whole-group archive plans remain usable for this long. A day
+ * covers slow multi-part downloads without letting snapshots (or their small R2
+ * metadata objects) remain meaningful indefinitely.
+ */
+export const ARCHIVE_PLAN_TTL_SECONDS = 24 * 60 * 60
+/**
  * Selection downloads carry ids in the URL — capped under URL length limits and
  * D1's 100-bound-parameter-per-query limit (the group id takes one slot).
+ * They must additionally fit within one archive part's byte-partition budget;
+ * the indivisible-single-item exception is the same one partitionArchive uses.
  */
 export const ARCHIVE_MAX_SELECTION_IDS = 99
 
@@ -85,9 +93,13 @@ export function groupArchiveInfoUrl(groupId: string): string {
   return `/api/groups/${encodeURIComponent(groupId)}/archive/info`
 }
 
-/** Whole-group archive part URL (`GET /api/groups/:groupId/archive?part=N`). */
-export function groupArchiveUrl(groupId: string, part: number): string {
-  return `/api/groups/${encodeURIComponent(groupId)}/archive?part=${part}`
+/**
+ * Whole-group archive part URL
+ * (`GET /api/groups/:groupId/archive?plan=<opaque>&part=N`). `planId` is the
+ * opaque snapshot token returned by archive info and must be passed verbatim.
+ */
+export function groupArchiveUrl(groupId: string, planId: string, part: number): string {
+  return `/api/groups/${encodeURIComponent(groupId)}/archive?plan=${encodeURIComponent(planId)}&part=${part}`
 }
 
 /** Selected-items archive URL (`GET /api/groups/:groupId/archive?ids=a,b,c`). */

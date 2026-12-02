@@ -19,8 +19,9 @@
  *   GET    /groups/:groupId/media      → ListMediaResponse     (F4)
  *   GET    /media/:id/:tier            → bytes                 (F5; tier = thumb|display|original)
  *   GET    /media/:id/download         → bytes, attachment     (F6)
- *   GET    /groups/:id/archive/info    → ArchiveInfoResponse   (F6 bulk plan)
- *   GET    /groups/:id/archive?part=N  → application/zip       (F6 bulk; or
+ *   GET    /groups/:id/archive/info    → ArchiveInfoResponse   (F6; creates a
+ *            materialized snapshot plan for bulk download)
+ *   GET    /groups/:id/archive?plan=…&part=N → application/zip (F6 bulk; or
  *            ?ids=a,b,c for a bounded selection — byte stream, no envelope)
  *   PATCH  /media/:id                  → Media                 (F7 caption)
  *   DELETE /media/:id                  → OkResponse            (F7)
@@ -205,12 +206,37 @@ export type ListMediaResponse = z.infer<typeof ListMediaResponseSchema>
 
 // --- Bulk archive (F6) ---------------------------------------------------------
 //
-// `GET /api/groups/:id/archive/info` answers with this plan; the client then
-// either links out to `GET /api/groups/:id/archive?part=N` (mobile / browsers
-// without the File System Access API — the zip lands in the OS download
-// manager) or streams the same items into a client-side zip (desktop).
+// `GET /api/groups/:id/archive/info` materializes a snapshot plan and answers
+// with its opaque `planId`; the client then links out to
+// `GET /api/groups/:id/archive?plan=…&part=N` (mobile / browsers without the
+// File System Access API — the zip lands in the OS download manager) or streams
+// the same items into a client-side zip (desktop). Plans are bound to the
+// member who created them and authorization is re-checked on every part
+// request. Every part of one plan uses exactly the same ordered item-id list:
+// uploads after plan creation never join the plan, and deletes never shift
+// neighboring items across part boundaries. Rows deleted after planning are
+// omitted in place on later part requests (so part metadata describes the
+// original snapshot while the emitted zip is exact for the rows actually
+// streamed). If a delete is still mid-flight — the row remains but its object
+// has already been purged — the zip stream fails rather than producing a
+// truncated but apparently complete archive.
+//
 // `GET /api/groups/:id/archive?ids=` is the bounded-selection variant of the
-// same worker stream. Both produce the store-mode zip from shared/zip.ts.
+// same worker stream. Selections are limited by count and must fit within one
+// archive's byte-partition budget. As with bulk parts, a single indivisible
+// item larger than that budget may occupy the archive alone; multi-item
+// selections that would require additional parts are rejected so the client can
+// ask the member to split the selection. Both produce the store-mode zip from
+// shared/zip.ts.
+
+/** Machine-readable `error` when a selection exceeds ARCHIVE_MAX_SELECTION_IDS. */
+export const ARCHIVE_SELECTION_COUNT_LIMIT_ERROR = 'archive_selection_count_limit_exceeded'
+/** Machine-readable `error` when a multi-item selection does not fit one archive byte budget. */
+export const ARCHIVE_SELECTION_BYTE_LIMIT_ERROR = 'archive_selection_byte_limit_exceeded'
+/** Machine-readable `error` when a plan id is unknown, malformed, or not usable by this member. */
+export const ARCHIVE_PLAN_NOT_FOUND_ERROR = 'archive_plan_not_found'
+/** Machine-readable `error` when a snapshot plan is past its expiresAt instant (HTTP 410). */
+export const ARCHIVE_PLAN_EXPIRED_ERROR = 'archive_plan_expired'
 
 export const ArchivePartSchema = z.object({
   /** 1-based part index for `?part=`. */
@@ -224,10 +250,17 @@ export const ArchivePartSchema = z.object({
 export type ArchivePart = z.infer<typeof ArchivePartSchema>
 
 export const ArchiveInfoResponseSchema = z.object({
+  /**
+   * Opaque snapshot-plan token. Pass it verbatim as `plan` on archive part
+   * requests; clients must not parse or construct it themselves.
+   */
+  planId: z.string().min(1),
+  /** ISO 8601 instant after which the worker refuses part requests for this plan. */
+  expiresAt: z.string().min(1),
   itemCount: z.number().int().nonnegative(),
-  /** Sum of all originals' bytes in the group. */
+  /** Sum of all originals' bytes in the snapshot. */
   totalBytes: z.number().int().nonnegative(),
-  /** Parts in newest-first order; a client downloads them in sequence. */
+  /** Parts in newest-first snapshot order; a client downloads them in sequence. */
   parts: z.array(ArchivePartSchema),
 })
 export type ArchiveInfoResponse = z.infer<typeof ArchiveInfoResponseSchema>
