@@ -11,6 +11,7 @@ Self-hosted, **Cloudflare-native** photo & video sharing for small, trusted grou
 - **Fast gallery** — thumbnail grid with infinite scroll, lightbox at display size, original on demand, video seeking via HTTP range requests, immutable edge caching for derivatives.
 - **Bulk downloads** — whole-group archives stream as bounded ZIP parts to the OS download manager; selections and desktop browsers zip client-side into a picked file. Store-mode archives, no decompression CPU.
 - **Admin screen** — operators invite/remove members, create groups, and assign people via a members × groups matrix; optionally syncs invites into the Cloudflare Access allow-list (see [`DEPLOY.md`](./DEPLOY.md)).
+- **Optional read-only MCP endpoint** — members can connect capable agents to `/mcp` for identity, group, and media-metadata browsing plus bounded thumbnail/display derivatives. It is disabled by default and uses the same Access + D1 membership checks (see [`DEPLOY.md`](./DEPLOY.md)).
 - **Zero egress cost** — media lives in R2; roughly $6.35/month for a 100 GB deployment on Workers Paid, or about $1.35/month on the Workers free tier if its limits fit your usage.
 
 ## Architecture
@@ -56,6 +57,8 @@ pnpm dev              # web build --watch + wrangler dev (one local origin)
 Local dev uses an Access **stub** (`DEV_STUB_ACCESS`) so you don't need Zero Trust configured — you browse as `DEV_STUB_EMAIL` (default `alice@example.com`, matching the example seed). In stub mode an `X-Dev-Stub-Email` header switches identity per request, which is handy for testing permissions. Uploads go through the Worker into the local R2 simulator automatically.
 
 `pnpm seed:local` is the only seeding step in local dev. `pnpm run setup` provisions remote Cloudflare resources and runs migrations; it never seeds example or production members.
+
+The example `.dev.vars` also enables the optional MCP endpoint locally. After `pnpm dev` is running, point a Streamable HTTP MCP client at `http://localhost:8787/mcp`. Local requests use the Access stub identity rather than OAuth; production clients use Access Managed OAuth as described in [`DEPLOY.md`](./DEPLOY.md).
 
 ## Deploy to your account
 

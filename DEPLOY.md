@@ -75,6 +75,46 @@ In the [Zero Trust dashboard](https://one.dash.cloudflare.com/):
 
 Leave `ACCESS_APP_ID` and `ACCESS_POLICY_ID` blank unless you need to disambiguate multiple Access allow policies (see §7). The Worker verifies the per-request Access JWT (issuer, audience, expiry) against your team's public keys — this is the only gate. An email that passes Access but isn't in the `users` table still gets a 403.
 
+### Optional: expose the MCP endpoint to members' agents
+
+The Worker includes a stateless Streamable HTTP MCP server at `/mcp`, disabled unless you opt in. The initial surface is deliberately read-only: `mediashare_whoami`, `mediashare_list_groups`, `mediashare_list_media`, and `mediashare_get_media`, plus `cf-mediashare://media/{mediaId}/{tier}` resources for the bounded JPEG `thumb`/`display` derivatives. It does **not** expose originals, archives, upload/delete/caption tools, admin tools, service-account identities, or R2 keys.
+
+1. In the gitignored `wrangler.jsonc`, set `"MCP_ENABLED": "true"`; optionally adjust `"MCP_MAX_RESOURCE_BYTES"` (default `8388608`). Redeploy with `pnpm run deploy`.
+2. In Zero Trust → **Access → Applications**, edit the same self-hosted application that protects the Worker and enable **Managed OAuth** in advanced settings. This is the supported configuration because the Worker validates the normal `Cf-Access-Jwt-Assertion`; do not put a second OAuth authorization server in front of `/mcp`.
+3. Enable/configure OAuth client registration for the MCP clients you use. Dynamic Client Registration usually needs explicit redirect URIs for hosted clients; local CLI clients generally need localhost/loopback redirects allowed. When the dashboard does not expose a needed field, update the application through the Access API's `oauth_configuration`, preserving the rest of the app object:
+
+   ```jsonc
+   {
+     "oauth_configuration": {
+       "enabled": true,
+       "dynamic_client_registration": {
+         "enabled": true,
+         "allow_any_on_localhost": true,
+         "allow_any_on_loopback": true,
+         "allowed_uris": [
+           "https://claude.ai/api/mcp/auth_callback",
+           "https://claude.com/api/mcp/auth_callback",
+         ],
+       },
+       "grant": { "access_token_lifetime": "15m", "session_duration": "720h" },
+     },
+   }
+   ```
+
+   Adjust redirect URIs and session lifetimes for your clients and risk tolerance.
+
+4. In the member's MCP client, add server URL `https://<your-worker-host>/mcp`. A compliant client receives Access' OAuth challenge, sends the member through the normal Access login/policy evaluation, and then calls the endpoint; the Worker still receives and verifies the normal Access JWT.
+5. Keep the Access policy aligned with D1 membership. Access decides who can authenticate; D1 decides whether they are a member and which groups/media each MCP operation can see.
+
+Operational warnings:
+
+- An agent acts **as the authenticated member**. Captions, file names, and other media metadata are untrusted user-controlled content and can contain prompt-injection text. The MCP instructions tell clients this, but instructions are not a security boundary.
+- The MCP surface is read-only as a safety shaping measure, not a sandbox: a malicious or compromised agent with a member's valid Access credential could still call the ordinary REST API. Only enable MCP for members/clients you already trust with membership access.
+- Access service tokens are intentionally not a supported MCP identity in this initial implementation. They do not carry the member email identity this deployment uses for authorization.
+- MCP derivative reads are buffered and base64-encoded through the Worker. They do not incur R2 egress charges, but they do consume Worker requests/CPU and response bandwidth; keep the resource-byte cap conservative.
+- MCP responses are explicitly `private, no-store`. Do not add a cache rule for `/mcp`.
+- Browser-hosted MCP clients are out of scope by design: the fetch-metadata CSRF layer rejects cross-site browser POSTs, and the handler's Origin allowlist covers only localhost-class development origins. Use non-browser agents, CLIs, or server-side MCP connectors.
+
 ## 4. Seed your first admin (then manage members in-app)
 
 You only need to seed enough to bootstrap **one admin** — after that, the in-app **Admin** screen handles invites, group assignment, and removals (see §7).
