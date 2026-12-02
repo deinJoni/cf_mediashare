@@ -7,7 +7,7 @@ import {
 import type { OkResponse, PresignUploadResponse, UploadTarget } from '@cf-mediashare/shared'
 import type { AppBindings } from '../env.js'
 import { maxUploadBytes } from '../lib/config.js'
-import { getMediaById, isMember } from '../lib/db.js'
+import { getMediaById, getUploadSessionById, insertUploadSession, isMember } from '../lib/db.js'
 import { apiError, zodMessage } from '../lib/errors.js'
 import { mediaKeys } from '../lib/keys.js'
 import { presignPut, s3Credentials } from '../lib/presign.js'
@@ -51,6 +51,21 @@ export const uploadRoutes = new Hono<AppBindings>()
 
     const mediaId = crypto.randomUUID()
     const keys = mediaKeys(body.groupId, mediaId, body.originalExt)
+
+    // Pending uploads are first-class state: finalize must match this row, and
+    // the reconciler can age out abandoned rows together with their partial
+    // blobs. The row is inserted before any upload URL is handed out, which is
+    // the ordering invariant the orphan scan relies on.
+    await insertUploadSession(c.env.DB, {
+      mediaId,
+      groupId: body.groupId,
+      uploaderId: user.id,
+      kind: body.kind,
+      keys,
+      originalExt: body.originalExt,
+      originalContentType: body.originalContentType,
+      claimedSizeBytes: body.originalSizeBytes,
+    })
 
     const creds = s3Credentials(c.env)
     let uploads: PresignUploadResponse['uploads']
@@ -102,6 +117,37 @@ export const uploadRoutes = new Hono<AppBindings>()
       return c.json(apiError('conflict', 'Media already finalized'), 409)
     }
 
+    // Proxy writes are only valid while they target the exact session allocated
+    // by presign. This closes the old "any group member can write any
+    // well-shaped pending key" hole and keeps wrong-extension objects out of
+    // the bucket instead of relying on the reconciler to sweep them later.
+    const session = await getUploadSessionById(c.env.DB, mediaId)
+    if (!session || session.group_id !== groupId) {
+      return c.json(apiError('upload_session_not_found', 'Upload session not found'), 404)
+    }
+    if (session.uploader_id !== user.id) {
+      return c.json(apiError('forbidden'), 403)
+    }
+
+    const objectKey = `${groupId}/${mediaId}/${fileName}`
+    let expectedContentType: string
+    if (objectKey === session.r2_key_original) {
+      expectedContentType = session.original_content_type
+    } else if (objectKey === session.r2_key_display || objectKey === session.r2_key_thumb) {
+      expectedContentType = DERIVED_CONTENT_TYPE
+    } else {
+      return c.json(apiError('bad_request', 'Upload path does not match the session'), 400)
+    }
+    if (c.req.header('content-type') !== expectedContentType) {
+      return c.json(
+        apiError(
+          'unsupported_media_type',
+          `This upload target requires Content-Type ${expectedContentType}`,
+        ),
+        415,
+      )
+    }
+
     // The limit must be enforced before any bytes are consumed — and R2 needs
     // a known length to accept a stream anyway, so a missing Content-Length is
     // its own client error.
@@ -109,15 +155,27 @@ export const uploadRoutes = new Hono<AppBindings>()
     if (!Number.isFinite(contentLength)) {
       return c.json(apiError('length_required', 'Content-Length is required'), 411)
     }
+    if (contentLength <= 0) {
+      return c.json(apiError('upload_invalid', 'Uploaded objects must not be empty'), 400)
+    }
     const maxBytes = maxUploadBytes(c.env)
     if (contentLength > maxBytes) {
       return c.json(apiError('payload_too_large', `Upload exceeds the ${maxBytes} byte limit`), 413)
     }
+    if (objectKey === session.r2_key_original && contentLength !== session.claimed_size_bytes) {
+      return c.json(
+        apiError(
+          'upload_size_mismatch',
+          `Original is ${contentLength} bytes but presign claimed ${session.claimed_size_bytes}`,
+        ),
+        400,
+      )
+    }
 
-    // Stream straight into R2; the request Content-Type becomes the object's
-    // httpMetadata, mirroring what a direct presigned PUT would store.
-    await c.env.MEDIA_BUCKET.put(`${groupId}/${mediaId}/${fileName}`, c.req.raw.body, {
-      httpMetadata: { contentType: c.req.header('content-type') },
+    // Stream straight into R2; the validated request Content-Type becomes the
+    // object's httpMetadata, mirroring what a direct presigned PUT would store.
+    await c.env.MEDIA_BUCKET.put(objectKey, c.req.raw.body, {
+      httpMetadata: { contentType: expectedContentType },
     })
 
     const body: OkResponse = { ok: true }

@@ -1,5 +1,9 @@
 import { MediaSchema, PresignUploadResponseSchema } from '@cf-mediashare/shared'
-import type { CreateMediaRequest, PresignUploadResponse } from '@cf-mediashare/shared'
+import type {
+  CreateMediaRequest,
+  PresignUploadRequest,
+  PresignUploadResponse,
+} from '@cf-mediashare/shared'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import { mediaKeys } from '../src/lib/keys.js'
@@ -28,11 +32,12 @@ async function bodyText(response: Response): Promise<string> {
 async function createPresign(
   email: string = USERS.alice.email,
   groupId: string = GROUPS.alpha.id,
+  overrides: Partial<PresignUploadRequest> = {},
 ): Promise<PresignUploadResponse> {
   const response = await apiJson('/api/uploads/presign', {
     method: 'POST',
     email,
-    body: validPresignRequest(groupId),
+    body: validPresignRequest(groupId, overrides),
   })
   expect(response.status).toBe(200)
   return PresignUploadResponseSchema.parse(await response.json())
@@ -56,6 +61,42 @@ function finalizeBody(
     caption: null,
     ...overrides,
   }
+}
+
+async function sessionExists(mediaId: string): Promise<boolean> {
+  return (
+    (await env.DB.prepare('SELECT 1 FROM upload_sessions WHERE media_id = ?')
+      .bind(mediaId)
+      .first()) !== null
+  )
+}
+
+interface DirectObjectOptions {
+  originalContentType?: string
+  displayBytes?: Uint8Array
+  displayContentType?: string
+  thumbBytes?: Uint8Array
+  thumbContentType?: string
+}
+
+/** Seed the three upload objects directly, bypassing proxy validation like a direct-to-R2 client can. */
+async function putDirectObjects(
+  mediaId: string,
+  originalBytes: Uint8Array,
+  options: DirectObjectOptions = {},
+): Promise<void> {
+  const keys = mediaKeys(GROUPS.alpha.id, mediaId, 'jpg')
+  await Promise.all([
+    env.MEDIA_BUCKET.put(keys.original, originalBytes, {
+      httpMetadata: { contentType: options.originalContentType ?? 'image/jpeg' },
+    }),
+    env.MEDIA_BUCKET.put(keys.display, options.displayBytes ?? encode('display'), {
+      httpMetadata: { contentType: options.displayContentType ?? 'image/jpeg' },
+    }),
+    env.MEDIA_BUCKET.put(keys.thumb, options.thumbBytes ?? encode('thumb'), {
+      httpMetadata: { contentType: options.thumbContentType ?? 'image/jpeg' },
+    }),
+  ])
 }
 
 describe('POST /api/uploads/presign validation and authorization', () => {
@@ -164,13 +205,15 @@ describe('PUT /api/upload-proxy/:groupId/:mediaId/:fileName', () => {
       ),
     ])
 
-    const presign = await createPresign(USERS.alice.email, groupId)
+    const payload = encode('special group original bytes')
+    const presign = await createPresign(USERS.alice.email, groupId, {
+      originalSizeBytes: payload.byteLength,
+    })
     const encodedGroupId = encodeURIComponent(groupId)
     expect(presign.uploads.original.url).toBe(
       `/api/upload-proxy/${encodedGroupId}/${presign.mediaId}/original.jpg`,
     )
 
-    const payload = encode('special group original bytes')
     const putResponse = await putUploadTarget(presign.uploads.original, payload, USERS.alice.email)
     expect(putResponse.status).toBe(200)
     const keys = mediaKeys(groupId, presign.mediaId, 'jpg')
@@ -191,6 +234,78 @@ describe('PUT /api/upload-proxy/:groupId/:mediaId/:fileName', () => {
 
       await expectApiError(response, 400, 'bad_request')
     }
+  })
+
+  it('rejects proxy writes that have no pending upload session', async () => {
+    const response = await apiFetch(
+      `/api/upload-proxy/${GROUPS.alpha.id}/${crypto.randomUUID()}/original.jpg`,
+      {
+        method: 'PUT',
+        email: USERS.alice.email,
+        headers: { 'content-type': 'image/jpeg', 'content-length': '1' },
+        body: encode('x'),
+      },
+    )
+
+    await expectApiError(response, 404, 'upload_session_not_found')
+  })
+
+  it("forbids another group member from writing to the uploader's pending session", async () => {
+    const original = encode('alice original')
+    const presign = await createPresign(USERS.alice.email, GROUPS.alpha.id, {
+      originalSizeBytes: original.byteLength,
+    })
+
+    const response = await putUploadTarget(presign.uploads.original, original, USERS.bob.email)
+
+    await expectApiError(response, 403, 'forbidden')
+  })
+
+  it('rejects a well-shaped file name that does not match the session keys', async () => {
+    const original = encode('jpg original')
+    const presign = await createPresign(USERS.alice.email, GROUPS.alpha.id, {
+      originalSizeBytes: original.byteLength,
+    })
+
+    const response = await apiFetch(
+      `/api/upload-proxy/${GROUPS.alpha.id}/${presign.mediaId}/original.png`,
+      {
+        method: 'PUT',
+        email: USERS.alice.email,
+        headers: { 'content-type': 'image/png', 'content-length': '1' },
+        body: encode('x'),
+      },
+    )
+
+    await expectApiError(response, 400, 'bad_request')
+  })
+
+  it('rejects a proxied object whose content type does not match its target', async () => {
+    const original = encode('jpeg original')
+    const presign = await createPresign(USERS.alice.email, GROUPS.alpha.id, {
+      originalSizeBytes: original.byteLength,
+    })
+
+    const response = await apiFetch(presign.uploads.original.url, {
+      method: 'PUT',
+      email: USERS.alice.email,
+      headers: { 'content-type': 'image/png', 'content-length': String(original.byteLength) },
+      body: original,
+    })
+
+    await expectApiError(response, 415, 'unsupported_media_type')
+  })
+
+  it('rejects a proxied original whose byte length differs from the presign claim', async () => {
+    const presign = await createPresign()
+
+    const response = await putUploadTarget(
+      presign.uploads.original,
+      encode('not thirty-two bytes'),
+      USERS.alice.email,
+    )
+
+    await expectApiError(response, 400, 'upload_size_mismatch')
   })
 
   it('rejects a proxied object whose actual content length exceeds the configured cap', async () => {
@@ -224,9 +339,11 @@ describe('PUT /api/upload-proxy/:groupId/:mediaId/:fileName', () => {
 
 describe('POST /api/media finalize', () => {
   it('fails with upload_incomplete when any of the three objects is missing', async () => {
-    const presign = await createPresign()
     const original = encode('original bytes')
     const display = encode('display bytes')
+    const presign = await createPresign(USERS.alice.email, GROUPS.alpha.id, {
+      originalSizeBytes: original.byteLength,
+    })
 
     expect(
       (await putUploadTarget(presign.uploads.original, original, USERS.alice.email)).status,
@@ -244,14 +361,108 @@ describe('POST /api/media finalize', () => {
     await expectApiError(response, 400, 'upload_incomplete')
   })
 
-  it('checks group membership before accepting a finalize', async () => {
+  it('rejects finalize for an unknown or already-reconciled upload session', async () => {
+    const response = await apiJson('/api/media', {
+      method: 'POST',
+      email: USERS.alice.email,
+      body: finalizeBody(crypto.randomUUID()),
+    })
+
+    await expectApiError(response, 404, 'upload_session_not_found')
+  })
+
+  it('rejects finalize fields that do not match the presign allocation', async () => {
     const presign = await createPresign()
+
+    const response = await apiJson('/api/media', {
+      method: 'POST',
+      email: USERS.alice.email,
+      body: finalizeBody(presign.mediaId, GROUPS.alpha.id, { originalExt: 'jpeg' }),
+    })
+
+    await expectApiError(response, 400, 'upload_session_mismatch')
+  })
+
+  it("rejects a pending-session finalize by another member without consuming the owner's session", async () => {
+    const original = encode('owner original bytes')
+    const presign = await createPresign(USERS.alice.email, GROUPS.alpha.id, {
+      originalSizeBytes: original.byteLength,
+    })
+    for (const [target, payload] of [
+      [presign.uploads.original, original],
+      [presign.uploads.display, encode('display')],
+      [presign.uploads.thumb, encode('thumb')],
+    ] as const) {
+      expect((await putUploadTarget(target, payload, USERS.alice.email)).status).toBe(200)
+    }
+
+    const body = finalizeBody(presign.mediaId)
+    const otherMember = await apiJson('/api/media', {
+      method: 'POST',
+      email: USERS.bob.email,
+      body,
+    })
+    await expectApiError(otherMember, 409, 'conflict')
+    expect(await sessionExists(presign.mediaId)).toBe(true)
+
+    const ownerFinalize = await apiJson('/api/media', {
+      method: 'POST',
+      email: USERS.alice.email,
+      body,
+    })
+    expect(ownerFinalize.status).toBe(200)
+  })
+
+  it('rejects a claimed/actual original size mismatch measured in R2 and leaves the session correctable', async () => {
+    const presign = await createPresign()
+    const actualOriginal = encode('not the claimed size')
+    expect(actualOriginal.byteLength).not.toBe(32)
+    await putDirectObjects(presign.mediaId, actualOriginal)
+
+    const response = await apiJson('/api/media', {
+      method: 'POST',
+      email: USERS.alice.email,
+      body: finalizeBody(presign.mediaId),
+    })
+
+    await expectApiError(response, 400, 'upload_size_mismatch')
+    expect(await sessionExists(presign.mediaId)).toBe(true)
+    const keys = mediaKeys(GROUPS.alpha.id, presign.mediaId, 'jpg')
+    expect(await env.MEDIA_BUCKET.head(keys.original)).not.toBeNull()
+  })
+
+  it.each([
+    ['an empty display object', { displayBytes: new Uint8Array(0) }],
+    ['a non-JPEG thumb object', { thumbContentType: 'image/png' }],
+    ['an original object with the wrong content type', { originalContentType: 'image/png' }],
+  ])('rejects invalid object heads at finalize: %s', async (_label, options) => {
+    const original = encode('exactly sized original bytes')
+    const presign = await createPresign(USERS.alice.email, GROUPS.alpha.id, {
+      originalSizeBytes: original.byteLength,
+    })
+    await putDirectObjects(presign.mediaId, original, options)
+
+    const response = await apiJson('/api/media', {
+      method: 'POST',
+      email: USERS.alice.email,
+      body: finalizeBody(presign.mediaId),
+    })
+
+    await expectApiError(response, 400, 'upload_invalid')
+    expect(await sessionExists(presign.mediaId)).toBe(true)
+  })
+
+  it('checks group membership before accepting a finalize', async () => {
+    const payload = encode('bytes')
+    const presign = await createPresign(USERS.alice.email, GROUPS.alpha.id, {
+      originalSizeBytes: payload.byteLength,
+    })
     for (const target of [
       presign.uploads.original,
       presign.uploads.display,
       presign.uploads.thumb,
     ]) {
-      expect((await putUploadTarget(target, encode('bytes'), USERS.alice.email)).status).toBe(200)
+      expect((await putUploadTarget(target, payload, USERS.alice.email)).status).toBe(200)
     }
 
     const response = await apiJson('/api/media', {
@@ -288,6 +499,8 @@ describe('POST /api/media finalize', () => {
     expect(await env.MEDIA_BUCKET.head(keys.original)).toBeNull()
     expect(await env.MEDIA_BUCKET.head(keys.display)).toBeNull()
     expect(await env.MEDIA_BUCKET.head(keys.thumb)).toBeNull()
+    // The impossible session is retired immediately rather than left for the TTL sweep.
+    expect(await sessionExists(presign.mediaId)).toBe(false)
   })
 
   it('rejects a finalize kind/content-type mismatch', async () => {
@@ -318,9 +531,10 @@ describe('POST /api/media finalize', () => {
   })
 
   it('creates media from measured R2 state, is idempotent for the uploader, and conflicts for others', async () => {
-    const presign = await createPresign()
     const original = encode('the original bytes that R2 measures')
-    expect(original.byteLength).not.toBe(32) // presign claimed 32; finalize must measure R2
+    const presign = await createPresign(USERS.alice.email, GROUPS.alpha.id, {
+      originalSizeBytes: original.byteLength,
+    })
     const display = encode('display')
     const thumb = encode('thumb')
     for (const [target, payload] of [

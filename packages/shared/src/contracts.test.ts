@@ -8,6 +8,7 @@ import {
   CreateMediaRequestSchema,
   CreateUserRequestSchema,
   HealthResponseSchema,
+  ReconcileReportSchema,
 } from './contracts.js'
 
 describe('HealthResponseSchema', () => {
@@ -130,5 +131,39 @@ describe('CreateUserRequestSchema', () => {
 
   it('rejects malformed emails', () => {
     expect(CreateUserRequestSchema.safeParse({ email: 'not-an-email' }).success).toBe(false)
+  })
+})
+
+describe('ReconcileReportSchema', () => {
+  it('accepts the storage reconciliation work report', () => {
+    const result = ReconcileReportSchema.safeParse({
+      startedAt: new Date(0).toISOString(),
+      expiredUploadSessionsFound: 2,
+      expiredUploadSessionsReaped: 2,
+      purgeTasksAttempted: 6,
+      purgeTasksPurged: 6,
+      purgeTasksFailed: 0,
+      purgeTasksRemaining: 0,
+      orphanObjectsScanned: 10,
+      orphanObjectsQueued: 1,
+    })
+
+    expect(result.success).toBe(true)
+  })
+
+  it('rejects negative work counters', () => {
+    const result = ReconcileReportSchema.safeParse({
+      startedAt: new Date(0).toISOString(),
+      expiredUploadSessionsFound: -1,
+      expiredUploadSessionsReaped: 0,
+      purgeTasksAttempted: 0,
+      purgeTasksPurged: 0,
+      purgeTasksFailed: 0,
+      purgeTasksRemaining: 0,
+      orphanObjectsScanned: 0,
+      orphanObjectsQueued: 0,
+    })
+
+    expect(result.success).toBe(false)
   })
 })

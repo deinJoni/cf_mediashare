@@ -1,8 +1,9 @@
 import { Hono } from 'hono'
 import type { HealthResponse } from '@cf-mediashare/shared'
-import type { AppBindings } from './env.js'
+import type { AppBindings, Env } from './env.js'
 import { apiError } from './lib/errors.js'
 import { deploymentVersion } from './lib/version.js'
+import { reconcileStorage } from './lib/reconcile.js'
 import { accessMiddleware } from './middleware/access.js'
 import { adminMiddleware } from './middleware/admin.js'
 import { csrfMiddleware } from './middleware/csrf.js'
@@ -83,4 +84,24 @@ app.onError((err, c) => {
  */
 app.all('*', (c) => c.env.ASSETS.fetch(c.req.raw))
 
-export default app
+/**
+ * Module Worker entrypoint. `fetch` is the Hono API/assets pipeline; `scheduled`
+ * runs the same reconciliation pass exposed to operators at POST /api/admin/reconcile.
+ * The cron expression itself lives in wrangler.template.jsonc.
+ */
+const worker: ExportedHandler<Env> = {
+  fetch: (request, env, executionCtx) => app.fetch(request, env, executionCtx),
+  scheduled: (_controller, env, executionCtx) => {
+    executionCtx.waitUntil(
+      reconcileStorage(env)
+        .then((report) => {
+          console.log(`storage reconciliation complete: ${JSON.stringify(report)}`)
+        })
+        .catch((err) => {
+          console.error('storage reconciliation failed', err)
+        }),
+    )
+  },
+}
+
+export default worker

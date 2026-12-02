@@ -37,18 +37,15 @@ import {
   listAllMemberships,
   listAllUsers,
   listGroupsForUser,
-  listMediaKeysByGroup,
-  listMediaKeysByUploader,
   mediaCountsByGroup,
   mediaCountsByUploader,
-  mediaKeysFromRows,
   removeMembership,
   renameGroup,
   setUserAdmin,
 } from '../lib/db.js'
 import type { AdminUserRow } from '../lib/db.js'
 import { apiError, zodMessage } from '../lib/errors.js'
-import { deleteR2Objects } from '../lib/r2.js'
+import { processPurgeTasks, reconcileStorage } from '../lib/reconcile.js'
 
 /**
  * `inAccessList` for a single user: true/false against a read allow-list, or
@@ -239,20 +236,14 @@ export const adminRoutes = new Hono<AppBindings>()
       return c.json(apiError('self_delete', "You can't remove your own account"), 409)
     }
 
-    // Snapshot the blob keys before the rows go. Delete D1 first: the user-row
-    // delete is the atomic last-admin gate AND, once gone, memberMiddleware 403s
-    // that identity so a racing upload can't finalize a new row mid-cascade.
-    // Then purge R2 best-effort — D1 is authoritative, so a blob-cleanup hiccup
-    // must not report the removal as failed (it would orphan blobs, never rows).
-    const keys = mediaKeysFromRows(await listMediaKeysByUploader(c.env.DB, row.id))
+    // The cascade atomically copies every media/upload-session key present in
+    // its transaction into durable purge tasks before deleting rows. Purge them
+    // immediately as a best-effort fast path; failures stay queued for the
+    // reconciler rather than making the authoritative D1 removal look failed.
     if (!(await deleteUserIfNotLastAdmin(c.env.DB, row.id))) {
       return c.json(apiError('last_admin', 'Cannot delete the last admin'), 409)
     }
-    try {
-      await deleteR2Objects(c.env.MEDIA_BUCKET, keys)
-    } catch (err) {
-      console.error('R2 cleanup after member delete failed', err)
-    }
+    await processPurgeTasks(c.env.DB, c.env.MEDIA_BUCKET)
 
     const sync = await removeEmailFromAllowlist(c.env, row.email)
     const body: DeleteUserResponse = {
@@ -323,17 +314,19 @@ export const adminRoutes = new Hono<AppBindings>()
     if (!group) {
       return c.json(apiError('not_found'), 404)
     }
-    // Snapshot blob keys, drop the D1 rows first (deleting the memberships closes
-    // the member gate so a racing upload to this group can't finalize a new row),
-    // then purge R2 best-effort — D1 is authoritative, so a blob-cleanup hiccup
-    // must not fail the delete (it would orphan blobs, never leave a dangling row).
-    const keys = mediaKeysFromRows(await listMediaKeysByGroup(c.env.DB, group.id))
+    // Keys are transactionally swapped into purge tasks by the cascade itself;
+    // process them immediately, with any failure left durable for reconcile.
     await deleteGroupCascade(c.env.DB, group.id)
-    try {
-      await deleteR2Objects(c.env.MEDIA_BUCKET, keys)
-    } catch (err) {
-      console.error('R2 cleanup after group delete failed', err)
-    }
+    await processPurgeTasks(c.env.DB, c.env.MEDIA_BUCKET)
     const body: OkResponse = { ok: true }
     return c.json(body)
+  })
+  /**
+   * `POST /api/admin/reconcile` — run the same storage sweep the cron trigger
+   * uses: expire abandoned upload sessions, scan for orphaned R2 objects, and
+   * retry durable purge tasks. The report is the operator-visible cleanup
+   * signal (especially `purgeTasksRemaining`).
+   */
+  .post('/admin/reconcile', async (c) => {
+    return c.json(await reconcileStorage(c.env))
   })

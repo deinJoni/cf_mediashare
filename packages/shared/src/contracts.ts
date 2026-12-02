@@ -35,6 +35,7 @@
  *   POST   /admin/groups                     → AdminGroup           (create)
  *   PATCH  /admin/groups/:id                 → AdminGroup           (rename)
  *   DELETE /admin/groups/:id                 → OkResponse           (delete)
+ *   POST   /admin/reconcile                  → ReconcileReport      (storage sweep)
  */
 import { z } from 'zod'
 import type { Media } from './types.js'
@@ -162,9 +163,11 @@ export const PresignUploadResponseSchema = z.object({
 export type PresignUploadResponse = z.infer<typeof PresignUploadResponseSchema>
 
 /**
- * `POST /api/media` — finalize after all three PUTs succeed. Worker re-derives
- * the R2 keys, verifies the objects exist, and inserts the media row.
- * Client-measured metadata (dimensions/duration) is trusted within the group.
+ * `POST /api/media` — finalize after all three PUTs succeed. Worker verifies
+ * the pending session allocated at presign, validates all three object heads
+ * (including the original's exact claimed size), and atomically inserts the
+ * media row while retiring the session. Client-measured metadata
+ * (dimensions/duration) is trusted within the group.
  */
 export const CreateMediaRequestSchema = z.object({
   mediaId: z.guid(),
@@ -335,6 +338,33 @@ export const DeleteUserResponseSchema = z.object({
   accessMessage: z.string().optional(),
 })
 export type DeleteUserResponse = z.infer<typeof DeleteUserResponseSchema>
+
+/**
+ * `POST /api/admin/reconcile` — run the storage reconciler on demand. The same
+ * sweep also runs from the Worker's cron trigger. Counts are best-effort work
+ * accounting for this run, not a consistency proof; `purgeTasksRemaining` is
+ * the operator-facing signal when R2 cleanup needs a later retry.
+ */
+export const ReconcileReportSchema = z.object({
+  startedAt: z.string(),
+  /** Expired upload sessions considered in this run (bounded batch). */
+  expiredUploadSessionsFound: z.number().int().nonnegative(),
+  /** Expired sessions whose rows were atomically swapped for purge tasks. */
+  expiredUploadSessionsReaped: z.number().int().nonnegative(),
+  /** Purge-task keys whose R2 deletion was attempted in this run. */
+  purgeTasksAttempted: z.number().int().nonnegative(),
+  /** Purge-task keys in batches where R2 delete succeeded (missing keys included). */
+  purgeTasksPurged: z.number().int().nonnegative(),
+  /** Purge-task keys in batches where R2 delete threw; they remain queued. */
+  purgeTasksFailed: z.number().int().nonnegative(),
+  /** Durable purge tasks still queued after this run. */
+  purgeTasksRemaining: z.number().int().nonnegative(),
+  /** R2 objects inspected by the whole-bucket orphan scan. */
+  orphanObjectsScanned: z.number().int().nonnegative(),
+  /** Scanned objects with no media/session/purge-task reference, newly queued. */
+  orphanObjectsQueued: z.number().int().nonnegative(),
+})
+export type ReconcileReport = z.infer<typeof ReconcileReportSchema>
 
 /** `POST /api/admin/groups` — create a group. → AdminGroup */
 export const CreateGroupRequestSchema = z.object({

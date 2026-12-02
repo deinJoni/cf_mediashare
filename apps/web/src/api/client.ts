@@ -19,6 +19,7 @@ import {
   MeResponseSchema,
   OkResponseSchema,
   PresignUploadResponseSchema,
+  ReconcileReportSchema,
   type AdminGroup,
   type AdminOverviewResponse,
   type AdminUser,
@@ -35,6 +36,7 @@ import {
   type OkResponse,
   type PresignUploadRequest,
   type PresignUploadResponse,
+  type ReconcileReport,
   type UpdateGroupRequest,
   type UpdateMediaRequest,
   type UpdateUserRequest,
@@ -203,6 +205,11 @@ export function deleteGroup(id: string): Promise<OkResponse> {
   return request(`/api/admin/groups/${encodeURIComponent(id)}`, OkResponseSchema, {
     method: 'DELETE',
   })
+}
+
+/** `POST /api/admin/reconcile` — run the storage reconciliation sweep now. */
+export function reconcileStorageNow(): Promise<ReconcileReport> {
+  return request('/api/admin/reconcile', ReconcileReportSchema, { method: 'POST' })
 }
 
 /**

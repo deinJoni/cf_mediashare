@@ -16,6 +16,7 @@ import {
   deleteUser,
   getAdminOverview,
   inviteUser,
+  reconcileStorageNow,
   renameGroup,
   unassignGroup,
   updateUser,
@@ -177,6 +178,15 @@ export function AdminPanel({
       await deleteGroup(id)
     })
   }
+
+  const onReconcileStorage = () =>
+    void run('reconcile-storage', async () => {
+      const report = await reconcileStorageNow()
+      pushToast(
+        `Storage cleanup complete: ${report.expiredUploadSessionsReaped} expired upload(s), ` +
+          `${report.orphanObjectsQueued} orphan(s) queued, ${report.purgeTasksRemaining} purge task(s) remaining.`,
+      )
+    })
 
   return (
     <AdminFrame onClose={onClose}>
@@ -377,6 +387,17 @@ export function AdminPanel({
             Create group
           </button>
         </form>
+      </section>
+
+      <section className="admin-section">
+        <h2>Storage maintenance</h2>
+        <p className="muted admin-hint">
+          Pending uploads expire after 24 hours and unreferenced blobs are swept daily. Run the same
+          cleanup pass now to retry failed deletions or reclaim storage immediately.
+        </p>
+        <button className="btn" disabled={busy['reconcile-storage']} onClick={onReconcileStorage}>
+          Run storage cleanup
+        </button>
       </section>
     </AdminFrame>
   )
