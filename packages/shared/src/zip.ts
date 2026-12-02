@@ -112,8 +112,19 @@ function sanitizeSegment(segment: string): string | null {
 function capUtf8(value: string, maxBytes: number): string {
   const bytes = encoder.encode(value)
   if (bytes.length <= maxBytes) return value
-  // Default (non-fatal) decoding drops a half-cut multibyte tail cleanly.
-  return new TextDecoder('utf-8').decode(bytes.subarray(0, maxBytes))
+  // Walk code points and keep whole ones that fit: byte-truncating and
+  // decoding back would turn a half-cut sequence into U+FFFD, which is 3
+  // bytes itself and can push the result *over* the cap.
+  let out = ''
+  let used = 0
+  for (const ch of value) {
+    const cp = ch.codePointAt(0) as number
+    const len = cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4
+    if (used + len > maxBytes) break
+    out += ch
+    used += len
+  }
+  return out
 }
 
 /**
@@ -140,7 +151,13 @@ function dedupeName(base: string, used: Set<string>): string {
   const stem = dot > 0 ? base.slice(0, dot) : base
   const ext = dot > 0 ? base.slice(dot) : ''
   for (let n = 2; ; n++) {
-    const candidate = capUtf8(`${stem} (${n})${ext}`, MAX_NAME_BYTES)
+    const suffix = ` (${n})${ext}`
+    // Cap the stem, not the candidate: truncating the finished candidate can
+    // eat the entire suffix for near-cap names, making every iteration produce
+    // the same string — an infinite loop. Reserving the suffix bytes keeps
+    // candidates distinct, so the loop always terminates.
+    const stemCap = Math.max(1, MAX_NAME_BYTES - encoder.encode(suffix).length)
+    const candidate = capUtf8(stem, stemCap) + suffix
     if (!used.has(candidate)) {
       used.add(candidate)
       return candidate
@@ -398,14 +415,7 @@ export function zipStore(
                 .u64(cdOffset)
                 .out(),
             )
-            push(
-              new Buf()
-                .u32(ZIP64_LOCATOR_SIG)
-                .u32(0)
-                .u64(zip64EocdOffset)
-                .u32(1)
-                .out(),
-            )
+            push(new Buf().u32(ZIP64_LOCATOR_SIG).u32(0).u64(zip64EocdOffset).u32(1).out())
           }
 
           push(
@@ -454,7 +464,6 @@ export function zipPlannedSize(entries: { name: string; sizeBytes: number }[]): 
     cd += 46 + nameLen + extraLen
   }
   const dataEnd = offset
-  const needZip64Eocd =
-    anyZip64 || entries.length > 0xffff || cd >= U32_MAX || dataEnd >= U32_MAX
+  const needZip64Eocd = anyZip64 || entries.length > 0xffff || cd >= U32_MAX || dataEnd >= U32_MAX
   return dataEnd + cd + (needZip64Eocd ? 56 + 20 : 0) + 22
 }

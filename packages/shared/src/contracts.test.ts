@@ -1,0 +1,100 @@
+/**
+ * Light contract-schema edge cases — the contracts are the seam between web
+ * and worker, so pin the wire-shape decisions that are easy to break
+ * accidentally (especially across the zod 4 migration).
+ */
+import { describe, expect, it } from 'vitest'
+import { CreateMediaRequestSchema, CreateUserRequestSchema } from './contracts.js'
+
+describe('CreateMediaRequestSchema', () => {
+  const valid = {
+    mediaId: 'a1b2c3d4-e5f6-4a7b-8c9d-000102030405',
+    groupId: 'family',
+    kind: 'photo',
+    originalExt: 'jpg',
+    originalContentType: 'image/jpeg',
+    fileName: 'photo.jpg',
+    width: 4000,
+    height: 3000,
+    duration: null,
+  }
+
+  it('accepts a representative valid input', () => {
+    const result = CreateMediaRequestSchema.safeParse(valid)
+    expect(result.success).toBe(true)
+  })
+
+  it('accepts nullable dimensions/duration and an optional caption', () => {
+    expect(
+      CreateMediaRequestSchema.safeParse({ ...valid, width: null, height: null, caption: 'hi' })
+        .success,
+    ).toBe(true)
+  })
+
+  it('accepts the permissive uuid shape (zod 4 z.guid, matching v3 wire semantics)', () => {
+    // ids are always worker-generated crypto.randomUUID()s; the validator is
+    // deliberately shape-permissive rather than RFC-strict. This string has
+    // invalid version/variant nibbles for a strict RFC 9562 uuid but matches
+    // the permissive guid shape zod 3's .uuid() also accepted.
+    expect(
+      CreateMediaRequestSchema.safeParse({
+        ...valid,
+        mediaId: 'ffffffff-ffff-ffff-ffff-ffffffffffff',
+      }).success,
+    ).toBe(true)
+  })
+
+  it('rejects a non-uuid mediaId', () => {
+    expect(CreateMediaRequestSchema.safeParse({ ...valid, mediaId: 'not-an-id' }).success).toBe(
+      false,
+    )
+  })
+
+  it('rejects unknown kinds', () => {
+    expect(CreateMediaRequestSchema.safeParse({ ...valid, kind: 'audio' }).success).toBe(false)
+  })
+
+  it('rejects malformed extensions', () => {
+    expect(CreateMediaRequestSchema.safeParse({ ...valid, originalExt: 'JPG' }).success).toBe(false)
+    expect(CreateMediaRequestSchema.safeParse({ ...valid, originalExt: '.jpg' }).success).toBe(
+      false,
+    )
+    expect(
+      CreateMediaRequestSchema.safeParse({ ...valid, originalExt: 'jpegextended' }).success,
+    ).toBe(false)
+  })
+
+  it('rejects disallowed content types', () => {
+    expect(
+      CreateMediaRequestSchema.safeParse({ ...valid, originalContentType: 'image/tiff' }).success,
+    ).toBe(false)
+  })
+
+  it('rejects empty group ids, names, and non-positive dimensions', () => {
+    expect(CreateMediaRequestSchema.safeParse({ ...valid, groupId: '' }).success).toBe(false)
+    expect(CreateMediaRequestSchema.safeParse({ ...valid, fileName: '' }).success).toBe(false)
+    expect(CreateMediaRequestSchema.safeParse({ ...valid, width: 0 }).success).toBe(false)
+    expect(CreateMediaRequestSchema.safeParse({ ...valid, width: 1.5 }).success).toBe(false)
+  })
+
+  it('rejects captions beyond the documented maximum', () => {
+    expect(
+      CreateMediaRequestSchema.safeParse({ ...valid, caption: 'x'.repeat(1001) }).success,
+    ).toBe(false)
+    expect(
+      CreateMediaRequestSchema.safeParse({ ...valid, caption: 'x'.repeat(1000) }).success,
+    ).toBe(true)
+  })
+})
+
+describe('CreateUserRequestSchema', () => {
+  it('canonicalizes email case and whitespace before validating', () => {
+    const result = CreateUserRequestSchema.safeParse({ email: '  Alice@Example.COM ' })
+    expect(result.success).toBe(true)
+    if (result.success) expect(result.data.email).toBe('alice@example.com')
+  })
+
+  it('rejects malformed emails', () => {
+    expect(CreateUserRequestSchema.safeParse({ email: 'not-an-email' }).success).toBe(false)
+  })
+})
