@@ -4,7 +4,35 @@
  * accidentally (especially across the zod 4 migration).
  */
 import { describe, expect, it } from 'vitest'
-import { CreateMediaRequestSchema, CreateUserRequestSchema } from './contracts.js'
+import {
+  CreateMediaRequestSchema,
+  CreateUserRequestSchema,
+  HealthResponseSchema,
+} from './contracts.js'
+
+describe('HealthResponseSchema', () => {
+  it('requires the deployment stamp fields used by smoke verification', () => {
+    expect(
+      HealthResponseSchema.safeParse({
+        ok: true,
+        service: 'cf-mediashare',
+        version: '0.0.0+94b891a',
+        commit: '94b891ae7e73b75f7e3d7f9ed1189e3f0f62f167',
+      }).success,
+    ).toBe(true)
+    expect(HealthResponseSchema.safeParse({ ok: true, service: 'cf-mediashare' }).success).toBe(
+      false,
+    )
+    expect(
+      HealthResponseSchema.safeParse({
+        ok: true,
+        service: 'cf-mediashare',
+        version: '',
+        commit: '',
+      }).success,
+    ).toBe(false)
+  })
+})
 
 describe('CreateMediaRequestSchema', () => {
   const valid = {

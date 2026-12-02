@@ -6,6 +6,11 @@
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
     },
+    "@cf-mediashare/worker#build": {
+      "dependsOn": ["^build", "@cf-mediashare/web#build"],
+      "outputs": ["dist/**"],
+      "cache": false
+    },
     "typecheck": {
       "dependsOn": ["^build"]
     },

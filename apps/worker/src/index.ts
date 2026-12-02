@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import type { HealthResponse } from '@cf-mediashare/shared'
 import type { AppBindings } from './env.js'
 import { apiError } from './lib/errors.js'
+import { deploymentVersion } from './lib/version.js'
 import { accessMiddleware } from './middleware/access.js'
 import { adminMiddleware } from './middleware/admin.js'
 import { csrfMiddleware } from './middleware/csrf.js'
@@ -15,9 +16,20 @@ import { uploadRoutes } from './routes/uploads.js'
 
 const app = new Hono<AppBindings>()
 
-/** Public liveness probe — used by CI and post-deploy canary checks. */
+/**
+ * Public liveness + deployment-stamp probe — used by smoke checks and uptime
+ * monitors. It intentionally stays outside the member gate and exposes only
+ * non-sensitive build identity (never member, media, account, or binding data).
+ */
 app.get('/api/health', (c) => {
-  const body: HealthResponse = { ok: true, service: 'cf-mediashare' }
+  const body: HealthResponse = {
+    ok: true,
+    service: 'cf-mediashare',
+    ...deploymentVersion(),
+  }
+  // Registered before the API-wide no-store middleware below, so pin the same
+  // policy here: a cached health response would make rollback verification lie.
+  c.header('cache-control', 'no-store')
   return c.json(body)
 })
 

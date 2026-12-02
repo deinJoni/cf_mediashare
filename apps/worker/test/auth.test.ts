@@ -1,4 +1,4 @@
-import { MeResponseSchema } from '@cf-mediashare/shared'
+import { HealthResponseSchema, MeResponseSchema } from '@cf-mediashare/shared'
 import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import {
@@ -25,7 +25,11 @@ describe('local dev-stub identity and the member gate', () => {
     const response = await apiFetch('/api/health')
 
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({ ok: true, service: 'cf-mediashare' })
+    const health = HealthResponseSchema.parse(await response.json())
+    expect(health).toMatchObject({ ok: true, service: 'cf-mediashare' })
+    expect(health.version).not.toBe('')
+    expect(health.commit).not.toBe('')
+    expect(response.headers.get('cache-control')).toBe('no-store')
   })
 
   it('uses DEV_STUB_EMAIL when no override header is present', async () => {
