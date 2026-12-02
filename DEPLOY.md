@@ -265,3 +265,5 @@ Finish with `pnpm run deploy` (ships the Access vars) and verify the authenticat
 ## Costs
 
 Roughly $6.35/month per 100 GB deployment on Workers Paid ($5 Workers + ~$1.35 R2), before any optional post-v1 services. It can run near $1.35/month on Workers Free if the free CPU/request limits fit your usage. See PRD §9.
+
+One CPU-plan note for bulk downloads: server-side ZIP generation CRC32s every streamed byte at roughly 1.5–2 s of CPU per GiB (measured; see `packages/shared/bench/zip-bench.mjs`). On Workers Paid, a max-size ~3.75 GiB archive part costs ~6–8 s CPU against the 30 s default per-request budget (raisable to 5 min via `limits.cpu_ms` — see the commented example in `wrangler.template.jsonc`); memory stays bounded at ~1 MiB per in-flight archive regardless of part size. On Workers Free (10 ms CPU per request) server-side zips scale to a few MiB at most, so GiB-scale bulk downloads effectively require desktop Chromium there: the app zips client-side into a user-picked file wherever the File System Access API exists, while Firefox/Safari/mobile fall back to the worker-side archive URLs.
