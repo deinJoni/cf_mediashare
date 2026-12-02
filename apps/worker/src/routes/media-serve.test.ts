@@ -51,7 +51,7 @@ function fakeDb() {
           const normalized = sql.replace(/\s+/g, ' ')
           return {
             async first() {
-              if (normalized.includes('FROM users WHERE email = ?')) {
+              if (normalized.includes('FROM users WHERE lower(email) = ?')) {
                 return args[0] === USER.email ? { ...USER } : null
               }
               if (normalized.includes('FROM memberships')) {

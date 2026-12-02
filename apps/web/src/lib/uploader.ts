@@ -14,6 +14,7 @@ import {
   type PresignUploadResponse,
 } from '@cf-mediashare/shared'
 import { createMedia, presignUpload, putBlob, putBlobWithProgress } from '../api/client.js'
+import { throwIfAborted } from './abort.js'
 import { deriveForFile, type Derived } from './derive.js'
 
 export type UploadStage = 'queued' | 'preparing' | 'uploading' | 'finishing' | 'done' | 'error'
@@ -31,6 +32,7 @@ export interface UploadJob {
 interface JobInternals {
   file: File
   groupId: string
+  abortController: AbortController
   derived?: Derived
   presign?: PresignUploadResponse
   /** When the presign was issued — stale ones are discarded on retry. */
@@ -60,11 +62,14 @@ export function useUploader(onUploaded: (media: Media) => void) {
     async (id: string) => {
       const internal = internals.current.get(id)
       if (!internal) return
+      const signal = internal.abortController.signal
       running.current.add(id)
       try {
+        throwIfAborted(signal)
         if (!internal.derived) {
           patchJob(id, { stage: 'preparing', error: null })
-          internal.derived = await deriveForFile(internal.file)
+          internal.derived = await deriveForFile(internal.file, signal)
+          throwIfAborted(signal)
         }
         const derived = internal.derived
 
@@ -78,13 +83,17 @@ export function useUploader(onUploaded: (media: Media) => void) {
           internal.presign = undefined
         }
         if (!internal.presign) {
-          internal.presign = await presignUpload({
-            groupId: internal.groupId,
-            kind: derived.kind,
-            originalContentType: internal.file.type,
-            originalExt: derived.ext,
-            originalSizeBytes: internal.file.size,
-          })
+          internal.presign = await presignUpload(
+            {
+              groupId: internal.groupId,
+              kind: derived.kind,
+              originalContentType: derived.originalContentType,
+              originalExt: derived.ext,
+              originalSizeBytes: internal.file.size,
+            },
+            signal,
+          )
+          throwIfAborted(signal)
           internal.presignedAt = Date.now()
           // New media id ⇒ none of the previous PUTs (if any) count.
           internal.putsDone = { original: false, display: false, thumb: false }
@@ -93,35 +102,45 @@ export function useUploader(onUploaded: (media: Media) => void) {
 
         patchJob(id, { stage: 'uploading', error: null })
         if (!internal.putsDone.thumb) {
-          await putBlob(presign.uploads.thumb, derived.thumb, DERIVED_CONTENT_TYPE)
+          await putBlob(presign.uploads.thumb, derived.thumb, DERIVED_CONTENT_TYPE, signal)
+          throwIfAborted(signal)
           internal.putsDone.thumb = true
         }
         if (!internal.putsDone.display) {
-          await putBlob(presign.uploads.display, derived.display, DERIVED_CONTENT_TYPE)
+          await putBlob(presign.uploads.display, derived.display, DERIVED_CONTENT_TYPE, signal)
+          throwIfAborted(signal)
           internal.putsDone.display = true
         }
         if (!internal.putsDone.original) {
           await putBlobWithProgress(
             presign.uploads.original,
             internal.file,
-            internal.file.type,
+            derived.originalContentType,
             (fraction) => patchJob(id, { progress: fraction }),
+            signal,
           )
+          throwIfAborted(signal)
           internal.putsDone.original = true
         }
 
         patchJob(id, { stage: 'finishing', progress: 1 })
-        const media = await createMedia({
-          mediaId: presign.mediaId,
-          groupId: internal.groupId,
-          kind: derived.kind,
-          originalExt: derived.ext,
-          originalContentType: internal.file.type,
-          fileName: (internal.file.name || `upload.${derived.ext}`).slice(0, MAX_FILE_NAME_LENGTH),
-          width: derived.width,
-          height: derived.height,
-          duration: derived.duration,
-        })
+        const media = await createMedia(
+          {
+            mediaId: presign.mediaId,
+            groupId: internal.groupId,
+            kind: derived.kind,
+            originalExt: derived.ext,
+            originalContentType: derived.originalContentType,
+            fileName: (internal.file.name || `upload.${derived.ext}`).slice(
+              0,
+              MAX_FILE_NAME_LENGTH,
+            ),
+            width: derived.width,
+            height: derived.height,
+            duration: derived.duration,
+          },
+          signal,
+        )
 
         patchJob(id, { stage: 'done' })
         internals.current.delete(id)
@@ -155,6 +174,7 @@ export function useUploader(onUploaded: (media: Media) => void) {
         internals.current.set(id, {
           file,
           groupId,
+          abortController: new AbortController(),
           putsDone: { original: false, display: false, thumb: false },
         })
         queue.current.push(id)
@@ -183,11 +203,21 @@ export function useUploader(onUploaded: (media: Media) => void) {
     [patchJob, pump],
   )
 
-  const dismiss = useCallback((id: string) => {
-    internals.current.delete(id)
-    queue.current = queue.current.filter((q) => q !== id)
-    setJobs((prev) => prev.filter((j) => j.id !== id))
-  }, [])
+  const cancel = useCallback(
+    (id: string) => {
+      const internal = internals.current.get(id)
+      internal?.abortController.abort()
+      internals.current.delete(id)
+      queue.current = queue.current.filter((q) => q !== id)
+      setJobs((prev) => prev.filter((j) => j.id !== id))
+      // A queued cancellation may free scheduler capacity immediately. Active
+      // jobs keep their running slot until their aborted work actually settles.
+      pump()
+    },
+    [pump],
+  )
+
+  const dismiss = useCallback((id: string) => cancel(id), [cancel])
 
   const clearFinished = useCallback(() => {
     setJobs((prev) => prev.filter((j) => j.stage !== 'done'))
@@ -206,5 +236,5 @@ export function useUploader(onUploaded: (media: Media) => void) {
     return () => window.removeEventListener('beforeunload', warn)
   }, [activeCount])
 
-  return { jobs, addFiles, retry, dismiss, clearFinished, activeCount }
+  return { jobs, addFiles, retry, cancel, dismiss, clearFinished, activeCount }
 }

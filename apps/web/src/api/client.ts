@@ -4,6 +4,7 @@
  * shared Zod schema so a drifting worker fails loudly here, at the seam,
  * instead of as a confusing render bug deeper in the tree.
  */
+import { createAbortError } from '../lib/abort.js'
 import {
   AdminGroupSchema,
   AdminOverviewResponseSchema,
@@ -12,7 +13,7 @@ import {
   ArchiveInfoResponseSchema,
   CreateUserResponseSchema,
   DeleteUserResponseSchema,
-  HealthResponseSchema,
+  groupArchiveInfoUrl,
   ListMediaResponseSchema,
   MediaSchema,
   MeResponseSchema,
@@ -28,7 +29,6 @@ import {
   type CreateUserRequest,
   type CreateUserResponse,
   type DeleteUserResponse,
-  type HealthResponse,
   type ListMediaResponse,
   type Media,
   type MeResponse,
@@ -87,11 +87,6 @@ function jsonInit(method: string, body: unknown): RequestInit {
   }
 }
 
-/** `GET /api/health` — public liveness probe. */
-export function getHealth(): Promise<HealthResponse> {
-  return request('/api/health', HealthResponseSchema)
-}
-
 /** `GET /api/me` — identity + resolved groups (F1, F2). */
 export function getMe(): Promise<MeResponse> {
   return request('/api/me', MeResponseSchema)
@@ -113,21 +108,24 @@ export function listMedia(
 }
 
 /** `POST /api/uploads/presign` — allocate a media id + upload targets (F3). */
-export function presignUpload(req: PresignUploadRequest): Promise<PresignUploadResponse> {
-  return request('/api/uploads/presign', PresignUploadResponseSchema, jsonInit('POST', req))
+export function presignUpload(
+  req: PresignUploadRequest,
+  signal?: AbortSignal,
+): Promise<PresignUploadResponse> {
+  return request('/api/uploads/presign', PresignUploadResponseSchema, {
+    ...jsonInit('POST', req),
+    signal,
+  })
 }
 
 /** `GET /api/groups/:groupId/archive/info` — the bounded-part download plan (F6). */
 export function getArchiveInfo(groupId: string): Promise<ArchiveInfoResponse> {
-  return request(
-    `/api/groups/${encodeURIComponent(groupId)}/archive/info`,
-    ArchiveInfoResponseSchema,
-  )
+  return request(groupArchiveInfoUrl(groupId), ArchiveInfoResponseSchema)
 }
 
 /** `POST /api/media` — finalize after all three PUTs succeeded (F3). */
-export function createMedia(req: CreateMediaRequest): Promise<Media> {
-  return request('/api/media', MediaSchema, jsonInit('POST', req))
+export function createMedia(req: CreateMediaRequest, signal?: AbortSignal): Promise<Media> {
+  return request('/api/media', MediaSchema, { ...jsonInit('POST', req), signal })
 }
 
 /** `PATCH /api/media/:id` — caption edit, uploader or admin only (F7). */
@@ -227,12 +225,14 @@ export async function putBlob(
   target: UploadTarget,
   body: Blob,
   contentType: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const res = await fetch(target.url, {
     method: target.method,
     headers: targetHeaders(target, contentType),
     body,
     credentials: 'same-origin',
+    signal,
   })
   if (!res.ok) throw new Error(`Upload failed (HTTP ${res.status})`)
 }
@@ -248,9 +248,18 @@ export function putBlobWithProgress(
   body: Blob,
   contentType: string,
   onProgress: (fraction: number) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError())
+      return
+    }
+
     const xhr = new XMLHttpRequest()
+    const abortUpload = () => xhr.abort()
+    const cleanup = () => signal?.removeEventListener('abort', abortUpload)
+
     xhr.open(target.method, target.url)
     for (const [name, value] of targetHeaders(target, contentType)) {
       xhr.setRequestHeader(name, value)
@@ -259,11 +268,26 @@ export function putBlobWithProgress(
       if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total)
     }
     xhr.onload = () => {
+      cleanup()
       if (xhr.status >= 200 && xhr.status < 300) resolve()
       else reject(new Error(`Upload failed (HTTP ${xhr.status})`))
     }
-    xhr.onerror = () => reject(new Error('Network error while uploading'))
-    xhr.onabort = () => reject(new Error('Upload was aborted'))
-    xhr.send(body)
+    xhr.onerror = () => {
+      cleanup()
+      if (signal?.aborted) reject(createAbortError())
+      else reject(new Error('Network error while uploading'))
+    }
+    xhr.onabort = () => {
+      cleanup()
+      reject(createAbortError())
+    }
+
+    signal?.addEventListener('abort', abortUpload, { once: true })
+    try {
+      xhr.send(body)
+    } catch (err) {
+      cleanup()
+      reject(err)
+    }
   })
 }

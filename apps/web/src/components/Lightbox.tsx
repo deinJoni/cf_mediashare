@@ -112,6 +112,9 @@ export function Lightbox({
       const trimmed = draftCaption.trim()
       await onSaveCaption(media, trimmed === '' ? null : trimmed)
       setEditing(false)
+    } catch {
+      // The parent already surfaces the save failure in a toast. Keep the editor
+      // open with the draft intact, and don't rethrow into the click handler.
     } finally {
       setBusy(false)
     }

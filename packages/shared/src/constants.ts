@@ -5,9 +5,9 @@
  */
 import type { SizeTier } from './types.js'
 
-/** Max edge (px) of the grid thumbnail derivative. */
+/** Fixed max edge (px) of the grid thumbnail derivative (v1 is not operator-configurable). */
 export const THUMB_MAX_PX = 320
-/** Max edge (px) of the lightbox display derivative / video poster. */
+/** Fixed max edge (px) of the lightbox display derivative / video poster. */
 export const DISPLAY_MAX_PX = 1600
 /** All derived sizes are encoded as JPEG. */
 export const DERIVED_CONTENT_TYPE = 'image/jpeg'
@@ -25,6 +25,14 @@ export const ALLOWED_IMAGE_TYPES = [
   'image/avif',
 ] as const
 export const ALLOWED_VIDEO_TYPES = ['video/mp4', 'video/quicktime', 'video/webm'] as const
+/** Exact original MIME types accepted by the upload contract (no wildcards). */
+export const ALLOWED_ORIGINAL_TYPES = [...ALLOWED_IMAGE_TYPES, ...ALLOWED_VIDEO_TYPES] as const
+export type OriginalContentType = (typeof ALLOWED_ORIGINAL_TYPES)[number]
+
+/** Type-narrowing form of the exact original-MIME allowlist. */
+export function isAllowedOriginalType(contentType: string): contentType is OriginalContentType {
+  return (ALLOWED_ORIGINAL_TYPES as readonly string[]).includes(contentType)
+}
 
 export const MAX_CAPTION_LENGTH = 1000
 export const MAX_FILE_NAME_LENGTH = 255
@@ -51,6 +59,16 @@ export const ARCHIVE_PART_MAX_ITEMS = 500
  * D1's 100-bound-parameter-per-query limit (the group id takes one slot).
  */
 export const ARCHIVE_MAX_SELECTION_IDS = 99
+
+/**
+ * Same-origin proxy-upload target (`PUT /api/upload-proxy/:groupId/:mediaId/:fileName`).
+ * Every path parameter is percent-encoded: group ids are contractually arbitrary
+ * strings, while media ids/file names are worker-generated but encoded here too so
+ * this helper remains total for all inputs.
+ */
+export function uploadProxyUrl(groupId: string, mediaId: string, fileName: string): string {
+  return `/api/upload-proxy/${encodeURIComponent(groupId)}/${encodeURIComponent(mediaId)}/${encodeURIComponent(fileName)}`
+}
 
 /** Serve URL for a media item at a given tier (`GET /api/media/:id/:tier`). */
 export function mediaUrl(id: string, tier: SizeTier): string {

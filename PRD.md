@@ -76,7 +76,7 @@ A deployer needs only a **Cloudflare account**. The deployment is one Worker wit
 ### F3. Upload
 
 - Upload photos and videos from desktop and mobile web.
-- Client generates `thumb` (~320px) and `display` (~1600px) for images and a poster frame for videos before upload.
+- Client generates `thumb` (max edge 320px) and `display` (max edge 1600px) for images and a poster frame for videos before upload. These dimensions are fixed v1 constants in `packages/shared/src/constants.ts`, not per-deployment configuration.
 - When R2 credentials are configured, files go **directly to R2** via presigned single PUTs; only metadata round-trips through the Worker. Without those credentials, the same contract falls back to same-origin Worker proxy uploads.
 - v1 enforces a 5 GiB per-file ceiling (`MAX_UPLOAD_BYTES=5368709120`). Multipart upload for larger files is post-v1 scope.
 - Upload progress is shown; failed uploads are retryable.

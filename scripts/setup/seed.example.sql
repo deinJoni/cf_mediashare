@@ -10,7 +10,9 @@ INSERT INTO groups (id, name) VALUES
   ('friends', 'Friends');
 
 -- is_admin = 1 marks the operator: they can manage (delete / recaption) any
--- media item, not just their own uploads.
+-- media item, not just their own uploads. Use lowercase emails: lookup is
+-- case-insensitive for legacy mixed-case rows, but lowercase is the canonical
+-- form written by in-app invites.
 INSERT INTO users (id, email, is_admin) VALUES
   ('u_alice', 'alice@example.com', 1),
   ('u_bob',   'bob@example.com',   0);

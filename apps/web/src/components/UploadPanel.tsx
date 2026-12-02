@@ -13,11 +13,13 @@ const STAGE_LABEL: Record<UploadJob['stage'], string> = {
 export function UploadPanel({
   jobs,
   onRetry,
+  onCancel,
   onDismiss,
   onClearFinished,
 }: {
   jobs: UploadJob[]
   onRetry: (id: string) => void
+  onCancel: (id: string) => void
   onDismiss: (id: string) => void
   onClearFinished: () => void
 }) {
@@ -48,6 +50,13 @@ export function UploadPanel({
                   ? `${STAGE_LABEL[job.stage]} ${Math.round(job.progress * 100)}%`
                   : STAGE_LABEL[job.stage]}
               </span>
+              {(job.stage === 'queued' ||
+                job.stage === 'preparing' ||
+                job.stage === 'uploading') && (
+                <button className="link-btn" onClick={() => onCancel(job.id)}>
+                  Cancel
+                </button>
+              )}
               {job.stage === 'error' && (
                 <button className="link-btn" onClick={() => onRetry(job.id)}>
                   Retry

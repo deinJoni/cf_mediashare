@@ -171,6 +171,7 @@ export function extractConfigValues(config) {
     bucketName: typeof r2?.bucket_name === 'string' ? r2.bucket_name : '',
     bucketNameVar: typeof vars.R2_BUCKET_NAME === 'string' ? vars.R2_BUCKET_NAME : '',
     accountId: typeof vars.CF_ACCOUNT_ID === 'string' ? vars.CF_ACCOUNT_ID : '',
+    maxUploadBytes: typeof vars.MAX_UPLOAD_BYTES === 'string' ? vars.MAX_UPLOAD_BYTES : '',
     accessTeamDomain: typeof vars.ACCESS_TEAM_DOMAIN === 'string' ? vars.ACCESS_TEAM_DOMAIN : '',
     accessAud: typeof vars.ACCESS_AUD === 'string' ? vars.ACCESS_AUD : '',
     accessAppId: typeof vars.ACCESS_APP_ID === 'string' ? vars.ACCESS_APP_ID : '',
@@ -181,6 +182,8 @@ export function extractConfigValues(config) {
     databaseIdIsString: typeof d1?.database_id === 'string',
     hasAccountIdField: Object.prototype.hasOwnProperty.call(vars, 'CF_ACCOUNT_ID'),
     accountIdIsString: typeof vars.CF_ACCOUNT_ID === 'string',
+    hasMaxUploadBytesField: Object.prototype.hasOwnProperty.call(vars, 'MAX_UPLOAD_BYTES'),
+    maxUploadBytesIsString: typeof vars.MAX_UPLOAD_BYTES === 'string',
   }
 }
 
@@ -239,6 +242,14 @@ function validateAccessValues(values, requireAccess, errors, warnings) {
   if (!policyBlank && !UUID_RE.test(values.accessPolicyId)) {
     errors.push('ACCESS_POLICY_ID must be a UUID when set.')
   }
+}
+
+/** Same decimal positive-safe-integer semantics as packages/shared/src/config.ts. */
+function isPositiveIntegerString(value) {
+  const trimmed = value.trim()
+  if (!/^\d+$/.test(trimmed)) return false
+  const parsed = Number(trimmed)
+  return Number.isSafeInteger(parsed) && parsed > 0
 }
 
 /**
@@ -325,6 +336,16 @@ export function validateStaticConfig(
   } else if (!ACCOUNT_ID_RE.test(values.accountId)) {
     errors.push(
       `vars.CF_ACCOUNT_ID must be a 32-character hexadecimal account id; got "${values.accountId}".`,
+    )
+  }
+
+  if (!values.hasMaxUploadBytesField) {
+    errors.push('vars.MAX_UPLOAD_BYTES is missing; restore it from wrangler.template.jsonc.')
+  } else if (!values.maxUploadBytesIsString) {
+    errors.push('vars.MAX_UPLOAD_BYTES must be a string containing a positive integer byte count.')
+  } else if (!isPositiveIntegerString(values.maxUploadBytes)) {
+    errors.push(
+      `vars.MAX_UPLOAD_BYTES must be a positive safe integer encoded as decimal digits; got "${values.maxUploadBytes}".`,
     )
   }
 

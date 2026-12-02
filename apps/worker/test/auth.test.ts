@@ -1,4 +1,5 @@
 import { MeResponseSchema } from '@cf-mediashare/shared'
+import { env } from 'cloudflare:workers'
 import { describe, expect, it } from 'vitest'
 import {
   apiFetch,
@@ -43,6 +44,43 @@ describe('local dev-stub identity and the member gate', () => {
     expect(response.status).toBe(200)
     const me = MeResponseSchema.parse(await response.json())
     expect(me.user.email).toBe(USERS.bob.email)
+  })
+
+  it('resolves a legacy manually seeded mixed-case email row', async () => {
+    await env.DB.prepare('INSERT INTO users (id, email, is_admin) VALUES (?, ?, ?)')
+      .bind('user-legacy-mixed', 'MixedCase@Example.com', 0)
+      .run()
+
+    const response = await apiFetch('/api/me', { email: 'mixedcase@example.com' })
+
+    expect(response.status).toBe(200)
+    const me = MeResponseSchema.parse(await response.json())
+    expect(me.user).toEqual({
+      id: 'user-legacy-mixed',
+      email: 'MixedCase@Example.com',
+      isAdmin: false,
+    })
+  })
+
+  it('prefers the canonical lowercase row if case-only duplicates already exist', async () => {
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO users (id, email, is_admin) VALUES (?, ?, ?)').bind(
+        'user-legacy-duplicate',
+        'CaseDupe@Example.com',
+        0,
+      ),
+      env.DB.prepare('INSERT INTO users (id, email, is_admin) VALUES (?, ?, ?)').bind(
+        'user-canonical-duplicate',
+        'casedupe@example.com',
+        0,
+      ),
+    ])
+
+    const response = await apiFetch('/api/me', { email: 'casedupe@example.com' })
+
+    expect(response.status).toBe(200)
+    const me = MeResponseSchema.parse(await response.json())
+    expect(me.user.id).toBe('user-canonical-duplicate')
   })
 
   it('accepts a seeded member with no groups but returns an empty group list', async () => {
