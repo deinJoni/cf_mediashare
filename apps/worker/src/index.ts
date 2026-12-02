@@ -4,7 +4,9 @@ import type { AppBindings } from './env.js'
 import { apiError } from './lib/errors.js'
 import { accessMiddleware } from './middleware/access.js'
 import { adminMiddleware } from './middleware/admin.js'
+import { csrfMiddleware } from './middleware/csrf.js'
 import { memberMiddleware } from './middleware/member.js'
+import { securityHeadersMiddleware } from './middleware/security-headers.js'
 import { adminRoutes } from './routes/admin.js'
 import { archiveRoutes } from './routes/archive.js'
 import { mediaRoutes } from './routes/media.js'
@@ -20,12 +22,15 @@ app.get('/api/health', (c) => {
 })
 
 /**
- * Everything else under /api requires a verified Access identity (F1) that
- * resolves to a seeded member (F2). Registered after /api/health so the probe
- * stays public; per-group authorization happens inside each route, because D1
- * has no row-level security and the Worker is the single enforcement point.
+ * Baseline hardening for every API response, innermost-first: security
+ * headers wrap the whole chain so they apply to errors from any layer; CSRF
+ * fetch-metadata rejection runs before auth so cross-site forgeries die
+ * cheaply. Everything else under /api then requires a verified Access
+ * identity (F1) that resolves to a seeded member (F2). Per-group
+ * authorization happens inside each route, because D1 has no row-level
+ * security and the Worker is the single enforcement point.
  */
-app.use('/api/*', accessMiddleware, memberMiddleware)
+app.use('/api/*', securityHeadersMiddleware, csrfMiddleware, accessMiddleware, memberMiddleware)
 
 /**
  * API JSON is personalized by membership state — mark it uncacheable so no

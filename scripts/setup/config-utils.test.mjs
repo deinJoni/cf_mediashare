@@ -129,3 +129,21 @@ test('Access app/policy pins are independently optional', () => {
   const check = validateStaticConfig(config, { requireAccess: true, requireProvisioned: true })
   assert.deepEqual(check.errors, [])
 })
+
+test('dev-stub vars in wrangler.jsonc fail validation — they must never deploy', () => {
+  for (const key of ['DEV_STUB_ACCESS', 'DEV_STUB_EMAIL', 'dev_stub_anything']) {
+    const config = provisionedConfig()
+    config.vars[key] = 'true'
+    const check = validateStaticConfig(config, { requireAccess: true, requireProvisioned: true })
+    assert.ok(
+      check.errors.some((error) => error.includes(`vars.${key}`)),
+      `expected an error for ${key}`,
+    )
+  }
+})
+
+test('a provisioned config without dev-stub vars passes the stub check', () => {
+  const config = provisionedConfig()
+  const check = validateStaticConfig(config, { requireAccess: true, requireProvisioned: true })
+  assert.deepEqual(check.errors, [])
+})

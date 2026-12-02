@@ -2,6 +2,7 @@ import { createRemoteJWKSet, jwtVerify } from 'jose'
 import type { MiddlewareHandler } from 'hono'
 import type { AppBindings } from '../env.js'
 import { apiError } from '../lib/errors.js'
+import { isLocalDevHost } from '../lib/local-host.js'
 
 /**
  * Cloudflare Access enforcement — the only gate (DEVELOPMENT.md, F1).
@@ -12,6 +13,13 @@ import { apiError } from '../lib/errors.js'
  *
  * Local dev keeps the Phase-0 stub (DEV_STUB_ACCESS) so the slice runs without
  * Zero Trust configured; production verifies against the team's public keys.
+ *
+ * The stub is guarded in depth against accidental production activation:
+ * deploy-time validation refuses any DEV_STUB_* var in wrangler.jsonc, and
+ * the runtime check below fails closed whenever a stub-mode request arrives
+ * on a non-loopback, publicly routable host — which real traffic through a
+ * workers.dev or custom-domain hostname always is. See DEPLOY.md →
+ * "Security model" for the threat model and the documented residual risk.
  */
 
 /**
@@ -32,9 +40,26 @@ function jwksFor(teamDomain: string): ReturnType<typeof createRemoteJWKSet> {
 
 export const accessMiddleware: MiddlewareHandler<AppBindings> = async (c, next) => {
   if (c.env.DEV_STUB_ACCESS === 'true') {
+    // Runtime guard for the auth bypass: the stub is only meaningful for a
+    // local dev server, so it refuses to authenticate anything arriving on a
+    // publicly routable host. Fail closed and loud — a misconfigured deploy
+    // must page the operator, never silently disable authentication.
+    const hostname = new URL(c.req.url).hostname
+    if (!isLocalDevHost(hostname)) {
+      console.error(
+        `DEV_STUB_ACCESS is active but the request host "${hostname}" is not a local dev host; refusing to bypass authentication`,
+      )
+      return c.json(
+        apiError(
+          'dev_stub_in_production',
+          'DEV_STUB_ACCESS is active on an internet-facing deployment. Authentication is failing closed — remove the stub vars/secrets from this deployment.',
+        ),
+        500,
+      )
+    }
     // Stub mode only: an X-Dev-Stub-Email header lets local testing switch
     // identities per-request (e.g. to exercise the permission matrix) without
-    // editing .dev.vars. Unreachable in production — the stub is never set there.
+    // editing .dev.vars.
     const override = c.req.header('X-Dev-Stub-Email')
     c.set('email', (override || c.env.DEV_STUB_EMAIL || 'dev@example.com').toLowerCase())
     return next()
