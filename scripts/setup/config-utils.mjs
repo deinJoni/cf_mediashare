@@ -242,6 +242,23 @@ function validateAccessValues(values, requireAccess, errors, warnings) {
 }
 
 /**
+ * Dev-stub vars must never be deployed: DEV_STUB_ACCESS=true disables all
+ * authentication, and wrangler only deploys vars declared in wrangler.jsonc,
+ * so their presence there can never be legitimate. (.dev.vars is exempt —
+ * `wrangler dev` reads it, `wrangler deploy` never uploads it.)
+ */
+export function devStubVarProblems(config) {
+  const vars = config.vars && typeof config.vars === 'object' ? config.vars : {}
+  return Object.keys(vars)
+    .filter((key) => /^dev_stub/i.test(key))
+    .map(
+      (key) =>
+        `vars.${key} is a local-dev auth bypass and must never be deployed. Remove it from wrangler.jsonc ` +
+        '(it belongs in the gitignored .dev.vars, which wrangler never deploys).',
+    )
+}
+
+/**
  * Validate local cross-field consistency. Remote ownership/existence checks live in
  * validate-config.mjs because they need authenticated Cloudflare access.
  */
@@ -252,6 +269,8 @@ export function validateStaticConfig(
   const errors = []
   const warnings = []
   const values = extractConfigValues(config)
+
+  errors.push(...devStubVarProblems(config))
 
   if (isBlank(values.workerName)) errors.push('The Worker "name" field is missing or blank.')
   if (!values.hasD1Binding) {

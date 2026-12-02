@@ -21,6 +21,12 @@ import {
 } from '../lib/db.js'
 import type { MediaRow } from '../lib/db.js'
 import { apiError, zodMessage } from '../lib/errors.js'
+import {
+  evaluatePreconditions,
+  hasPreconditionHeaders,
+  ifRangeSatisfied,
+} from '../lib/conditional.js'
+import type { ValidatorState } from '../lib/conditional.js'
 import { attachmentDisposition, resolveRange } from '../lib/http.js'
 import { mediaKeys } from '../lib/keys.js'
 import { kindMatchesContentType } from '../lib/validate.js'
@@ -198,6 +204,19 @@ export const mediaRoutes = new Hono<AppBindings>()
    * membership on its group (cross-group access is a 403 per the PRD), then
    * stream from R2 with full Range/conditional support so videos can seek
    * without downloading the whole file.
+   *
+   * Caching posture (threat model in DEPLOY.md → "Security model"): every
+   * tier is `private` — media is member-confidential, and `public` would
+   * invite shared caches to serve a copied tier URL to anyone behind them,
+   * bypassing both Access and the membership gate. Browser caching is
+   * deliberately unaffected: the viewer's own browser is already trusted
+   * with the bytes. Derivatives are immutable per media id, so they cache
+   * for a year.
+   *
+   * Conditional requests are evaluated in the Worker (lib/conditional.ts)
+   * rather than delegated to R2's `onlyIf`, because onlyIf flattens every
+   * failure into one bodiless object — indistinguishable 304-vs-412 — and
+   * knows nothing of If-Range.
    */
   .get('/media/:id/:tier', async (c) => {
     const tierParse = SizeTierSchema.safeParse(c.req.param('tier'))
@@ -222,32 +241,73 @@ export const mediaRoutes = new Hono<AppBindings>()
           ? row.r2_key_display
           : row.r2_key_thumb
     const contentType = tier === 'original' ? row.content_type : DERIVED_CONTENT_TYPE
-    // Derivatives are immutable per media id, so a year-long public cache is
-    // safe; originals stay private to the browser cache only.
     const cacheControl =
-      tier === 'original' ? 'private, max-age=3600' : 'public, max-age=31536000, immutable'
+      tier === 'original' ? 'private, max-age=3600' : 'private, max-age=31536000, immutable'
 
-    // Edge cache, derivatives only, whole-object requests only. The cache key
-    // is the bare URL with no auth headers — safe because every requester has
-    // already passed Access + membership checks above, so a cache hit can only
-    // be served to someone independently authorized for this exact object.
-    const cacheable = tier !== 'original' && !c.req.raw.headers.has('range')
+    const reqHeaders = c.req.raw.headers
+    const hasRange = reqHeaders.has('range')
+    const hasPreconditions = hasPreconditionHeaders(reqHeaders)
+
+    // Edge cache, derivatives only, plain whole-object GETs only. The cache
+    // key is the bare URL with no auth headers — safe because every requester
+    // has already passed Access + membership checks above, so a cache hit can
+    // only be served to someone independently authorized for this exact
+    // object. Conditional/range requests bypass it so they get correct RFC
+    // evaluation (a cached 200 is the wrong answer to a revalidation).
+    const cacheable = tier !== 'original' && !hasRange && !hasPreconditions
     const cacheKey = new Request(c.req.url)
     if (cacheable) {
-      const cached = await caches.default.match(cacheKey)
-      if (cached) return cached
+      const hit = await caches.default.match(cacheKey)
+      if (hit) {
+        // The stored copy carries edge-cache retention directives the Cache
+        // API will accept (it refuses `private`); clients always see the
+        // private policy, re-wrapped here and identical on hits and misses.
+        const hitHeaders = new Headers(hit.headers)
+        hitHeaders.set('cache-control', cacheControl)
+        return new Response(hit.body, { status: hit.status, headers: hitHeaders })
+      }
     }
 
-    // Let R2 interpret Range and the conditional (If-*) headers natively — but
-    // only hand it the Range when the request actually carries one: R2/miniflare
-    // report an `object.range` for any get() that was *offered* headers, which
-    // would turn plain GETs into 206s.
-    const hasRange = c.req.raw.headers.has('range')
-    let object: R2Object | R2ObjectBody | null
+    // Requests with preconditions (or If-Range on a Range) head() first:
+    // validators come from object metadata, and a failed precondition must
+    // not pull the body out of R2. Plain GETs — the hot path, video range
+    // streaming included — go straight to get() in one round trip.
+    let honorRange = hasRange
+    const headFirst = hasPreconditions || (hasRange && reqHeaders.has('if-range'))
+    if (headFirst) {
+      const head = await c.env.MEDIA_BUCKET.head(key)
+      if (!head) {
+        return c.json(apiError('not_found', 'Object missing from storage'), 404)
+      }
+      const validators: ValidatorState = {
+        etag: head.httpEtag,
+        lastModifiedSeconds: Math.floor(head.uploaded.getTime() / 1000),
+      }
+      const outcome = evaluatePreconditions(reqHeaders, validators)
+      const validatorHeaders = {
+        etag: head.httpEtag,
+        'last-modified': head.uploaded.toUTCString(),
+        'accept-ranges': 'bytes',
+        'cache-control': cacheControl,
+      }
+      if (outcome === 'not_modified') {
+        return new Response(null, { status: 304, headers: validatorHeaders })
+      }
+      if (outcome === 'precondition_failed') {
+        return c.json(apiError('precondition_failed'), 412, validatorHeaders)
+      }
+      // If-Range failure is not an error: the Range is ignored and the full
+      // representation sent instead (RFC 9110 §13.1.5).
+      honorRange = hasRange && ifRangeSatisfied(reqHeaders, validators)
+    }
+
+    // Only hand R2 the Range when the request actually carries one (and
+    // If-Range permits): R2/miniflare report an `object.range` for any get()
+    // that was *offered* range headers, which would turn plain GETs into 206s.
+    let object: R2ObjectBody | null
     try {
       object = await c.env.MEDIA_BUCKET.get(key, {
-        ...(hasRange ? { range: c.req.raw.headers } : {}),
-        onlyIf: c.req.raw.headers,
+        ...(honorRange ? { range: reqHeaders } : {}),
       })
     } catch {
       // R2 throws on unsatisfiable Range headers.
@@ -259,23 +319,19 @@ export const mediaRoutes = new Hono<AppBindings>()
 
     const headers = new Headers({
       etag: object.httpEtag,
+      'last-modified': object.uploaded.toUTCString(),
       'accept-ranges': 'bytes',
       'content-type': contentType,
       'cache-control': cacheControl,
     })
 
-    if (!('body' in object)) {
-      // Precondition hit (e.g. If-None-Match matched): no body to send.
-      return new Response(null, { status: 304, headers })
-    }
-
     let status = 200
-    if (hasRange && object.range) {
+    if (honorRange && object.range) {
       const { offset, length } = resolveRange(object.range, object.size)
       // Production R2 throws on unsatisfiable ranges (caught above → 416), but
       // local R2 silently clamps them to the full object — detect that by
       // comparing the requested first byte against the object size.
-      const firstByte = /^bytes=(\d+)-/.exec(c.req.raw.headers.get('range') ?? '')
+      const firstByte = /^bytes=(\d+)-/.exec(reqHeaders.get('range') ?? '')
       const unsatisfiable =
         length <= 0 ||
         offset < 0 ||
@@ -295,7 +351,13 @@ export const mediaRoutes = new Hono<AppBindings>()
 
     const response = new Response(object.body, { status, headers })
     if (cacheable && status === 200) {
-      c.executionCtx.waitUntil(caches.default.put(cacheKey, response.clone()))
+      // The Cache API refuses to store `private` responses — strip the
+      // client-facing policy off the stored copy. The re-wrap on the hit path
+      // above restores it, so downstreams only ever see `private`.
+      const storeHeaders = new Headers(headers)
+      storeHeaders.set('cache-control', 'public, max-age=31536000, immutable')
+      const storeCopy = new Response(response.clone().body, { status, headers: storeHeaders })
+      c.executionCtx.waitUntil(caches.default.put(cacheKey, storeCopy))
     }
     return response
   })

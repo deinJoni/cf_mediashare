@@ -1,0 +1,21 @@
+# Security headers for the app shell (everything the static-asset server
+# sends: index.html, the vite bundle, any future static files). Workers
+# static-asset responses never pass through the Worker, so these cannot come
+# from middleware — they are declared here instead. API/media responses carry
+# their own header set from apps/worker/src/middleware/security-headers.ts.
+# Keep the CSP in sync with what the frontend actually does:
+#   - script-src 'self'         vite build emits no inline scripts
+#   - style-src … 'unsafe-inline'  React inline style attributes (UploadPanel)
+#   - img-src 'self'            gallery/lightbox images are same-origin /api/media
+#   - media-src 'self' blob:    video playback is same-origin; blob: is the
+#                               object URL derive.ts uses to capture posters
+#   - connect-src               /api fetches plus direct-to-R2 presigned PUTs
+#                               (https://<account>.r2.cloudflarestorage.com)
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; media-src 'self' blob:; connect-src 'self' https://*.r2.cloudflarestorage.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: same-origin
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Resource-Policy: same-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
