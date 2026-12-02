@@ -35,7 +35,10 @@ export default defineConfig(async () => {
       }),
     ],
     test: {
-      include: ['test/**/*.test.ts'],
+      // test/ is the miniflare integration harness; src/**/*.test.ts are the
+      // pure-logic and middleware-level unit tests (they run in the same
+      // workerd pool but need no bindings of their own).
+      include: ['test/**/*.test.ts', 'src/**/*.test.ts'],
       testTimeout: 10_000,
     },
   }

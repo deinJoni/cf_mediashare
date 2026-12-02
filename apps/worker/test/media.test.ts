@@ -57,7 +57,7 @@ describe('GET media serve URLs', () => {
     expect(display.status).toBe(206)
     expect(await bodyText(display)).toBe('display jpeg')
     expect(display.headers.get('content-type')).toBe('image/jpeg')
-    expect(display.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(display.headers.get('cache-control')).toBe('private, max-age=31536000, immutable')
   })
 
   it('forbids cross-group, group-less, and non-member-admin reads of originals and downloads', async () => {
