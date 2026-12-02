@@ -66,10 +66,23 @@ export function rowToMedia(row: MediaRow): Media {
   }
 }
 
+/**
+ * Email lookup canonicalizes both sides at comparison time. Invites already
+ * store lowercase (the contract transforms them), while lower() here keeps
+ * legacy/manual mixed-case seed rows reachable as the operator docs promise.
+ * If an operator ever created case-only duplicates, the canonical lowercase row
+ * deterministically wins over the legacy spelling.
+ */
 export async function getUserByEmail(db: D1Database, email: string): Promise<UserRow | null> {
+  const normalized = email.trim().toLowerCase()
   return db
-    .prepare('SELECT id, email, is_admin FROM users WHERE email = ?')
-    .bind(email)
+    .prepare(
+      `SELECT id, email, is_admin FROM users
+       WHERE lower(email) = ?
+       ORDER BY (email = ?) DESC, email
+       LIMIT 1`,
+    )
+    .bind(normalized, normalized)
     .first<UserRow>()
 }
 
@@ -200,8 +213,7 @@ export interface ArchiveMediaRow {
   created_at: string
 }
 
-const ARCHIVE_SELECT =
-  'SELECT id, file_name, size_bytes, r2_key_original, created_at FROM media'
+const ARCHIVE_SELECT = 'SELECT id, file_name, size_bytes, r2_key_original, created_at FROM media'
 
 /**
  * All of a group's media for archive planning/streaming, in the gallery's
@@ -361,9 +373,11 @@ export async function createUser(
   db: D1Database,
   p: { id: string; email: string; isAdmin: boolean },
 ): Promise<void> {
+  // Defensive canonicalization at the persistence seam too, so future callers
+  // can't bypass the invite contract's lowercase transform.
   await db
     .prepare('INSERT INTO users (id, email, is_admin) VALUES (?, ?, ?)')
-    .bind(p.id, p.email, p.isAdmin ? 1 : 0)
+    .bind(p.id, p.email.trim().toLowerCase(), p.isAdmin ? 1 : 0)
     .run()
 }
 

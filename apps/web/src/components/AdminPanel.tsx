@@ -48,14 +48,24 @@ export function AdminPanel({
     setLoad({ status: 'ready', data })
   }, [])
 
-  useEffect(() => {
-    refetch().catch((err: unknown) => {
+  /**
+   * Initial/manual loads must never hand an unhandled rejection to an effect or
+   * click handler. Mutation reconciliation uses `refetch` directly inside `run`
+   * so its errors are still captured by that mutation's toast path.
+   */
+  const reload = useCallback(() => {
+    setLoad({ status: 'loading' })
+    void refetch().catch((err: unknown) => {
       setLoad({
         status: 'error',
         message: err instanceof Error ? err.message : 'Could not load the admin data',
       })
     })
   }, [refetch])
+
+  useEffect(() => {
+    reload()
+  }, [reload])
 
   /**
    * Run a mutation guarded by a per-control busy flag, then reconcile by
@@ -92,7 +102,7 @@ export function AdminPanel({
       <AdminFrame onClose={onClose}>
         <div className="admin-pad">
           <p>Couldn't load the admin data — {load.message}</p>
-          <button className="btn" onClick={() => void refetch()}>
+          <button className="btn" onClick={reload}>
             Try again
           </button>
         </div>

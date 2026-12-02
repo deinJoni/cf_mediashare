@@ -22,7 +22,6 @@ export default defineConfig(async () => {
             ACCESS_AUD: 'test-access-audience',
             // Small enough that over-limit validation is practical in tests.
             MAX_UPLOAD_BYTES: '1024',
-            ALLOWED_MIME_PREFIXES: 'image/,video/',
             CF_ACCOUNT_ID: 'test-account-id',
             R2_BUCKET_NAME: 'test-media',
             DEV_STUB_ACCESS: 'true',

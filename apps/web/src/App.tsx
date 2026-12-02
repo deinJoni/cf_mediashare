@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  ALLOWED_ORIGINAL_TYPES,
   ARCHIVE_MAX_SELECTION_IDS,
   groupArchiveSelectionUrl,
   groupArchiveUrl,
@@ -49,6 +50,8 @@ interface GalleryState {
 
 const EMPTY_GALLERY: GalleryState = { items: [], nextCursor: null, status: 'idle' }
 const GROUP_STORAGE_KEY = 'cf-mediashare:group'
+/** Exact MIME allowlist — no wildcard types that derivation would reject later. */
+const UPLOAD_ACCEPT = ALLOWED_ORIGINAL_TYPES.join(',')
 
 export function App() {
   const [session, setSession] = useState<Session>({ state: 'loading' })
@@ -517,7 +520,7 @@ export function App() {
               <input
                 type="file"
                 multiple
-                accept="image/*,video/*"
+                accept={UPLOAD_ACCEPT}
                 hidden
                 onChange={(e) => {
                   addFiles(Array.from(e.target.files ?? []))
@@ -566,9 +569,7 @@ export function App() {
               <button
                 className="ghost-btn danger"
                 disabled={deletable === 0 || deleting}
-                title={
-                  deletable === 0 ? 'You can only delete items you uploaded' : undefined
-                }
+                title={deletable === 0 ? 'You can only delete items you uploaded' : undefined}
                 onClick={() => void deleteSelected()}
               >
                 {deleting ? 'Deleting…' : `Delete${deletable > 0 ? ` (${deletable})` : ''}`}
@@ -625,6 +626,7 @@ export function App() {
       <UploadPanel
         jobs={uploader.jobs}
         onRetry={uploader.retry}
+        onCancel={uploader.cancel}
         onDismiss={uploader.dismiss}
         onClearFinished={uploader.clearFinished}
       />

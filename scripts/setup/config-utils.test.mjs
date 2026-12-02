@@ -60,6 +60,51 @@ test('a provisioned config with Access values passes static validation', () => {
   assert.deepEqual(check.errors, [])
 })
 
+test('MAX_UPLOAD_BYTES is required and must be a positive safe integer string', () => {
+  const missing = provisionedConfig()
+  delete missing.vars.MAX_UPLOAD_BYTES
+  const missingCheck = validateStaticConfig(missing, {
+    requireAccess: true,
+    requireProvisioned: true,
+  })
+  assert.ok(missingCheck.errors.some((error) => error.includes('MAX_UPLOAD_BYTES is missing')))
+
+  for (const invalid of [
+    '',
+    'abc',
+    '0',
+    '-1',
+    '1.5',
+    '1e3',
+    'Infinity',
+    String(Number.MAX_SAFE_INTEGER + 1),
+  ]) {
+    const config = provisionedConfig()
+    config.vars.MAX_UPLOAD_BYTES = invalid
+    const check = validateStaticConfig(config, { requireAccess: true, requireProvisioned: true })
+    assert.ok(
+      check.errors.some((error) =>
+        error.includes('MAX_UPLOAD_BYTES must be a positive safe integer'),
+      ),
+      `expected ${JSON.stringify(invalid)} to fail validation`,
+    )
+  }
+
+  const valid = provisionedConfig()
+  valid.vars.MAX_UPLOAD_BYTES = '1024'
+  assert.deepEqual(
+    validateStaticConfig(valid, { requireAccess: true, requireProvisioned: true }).errors,
+    [],
+  )
+})
+
+test('MAX_UPLOAD_BYTES must be configured as a string, not a JSON number', () => {
+  const config = provisionedConfig()
+  config.vars.MAX_UPLOAD_BYTES = 1024
+  const check = validateStaticConfig(config, { requireAccess: true, requireProvisioned: true })
+  assert.ok(check.errors.some((error) => error.includes('MAX_UPLOAD_BYTES must be a string')))
+})
+
 test('R2 binding and vars bucket names must match', () => {
   const config = provisionedConfig()
   config.vars.R2_BUCKET_NAME = 'different-bucket'

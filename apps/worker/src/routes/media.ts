@@ -9,6 +9,7 @@ import {
 } from '@cf-mediashare/shared'
 import type { ListMediaResponse, OkResponse, User } from '@cf-mediashare/shared'
 import type { AppBindings } from '../env.js'
+import { maxUploadBytes } from '../lib/config.js'
 import { decodeCursor, encodeCursor } from '../lib/cursor.js'
 import {
   deleteMediaRow,
@@ -90,10 +91,11 @@ export const mediaRoutes = new Hono<AppBindings>()
 
     // Presign checks the *claimed* size; this checks what actually landed in
     // R2 — the only enforcement point on the direct-to-R2 path.
-    if (original.size > Number(c.env.MAX_UPLOAD_BYTES)) {
+    const maxBytes = maxUploadBytes(c.env)
+    if (original.size > maxBytes) {
       await c.env.MEDIA_BUCKET.delete([keys.original, keys.display, keys.thumb])
       return c.json(
-        apiError('payload_too_large', `Original exceeds the ${c.env.MAX_UPLOAD_BYTES} byte limit`),
+        apiError('payload_too_large', `Original exceeds the ${maxBytes} byte limit`),
         413,
       )
     }

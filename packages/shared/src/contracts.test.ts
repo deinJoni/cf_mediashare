@@ -64,9 +64,15 @@ describe('CreateMediaRequestSchema', () => {
     ).toBe(false)
   })
 
-  it('rejects disallowed content types', () => {
+  it('rejects disallowed or wildcard content types', () => {
     expect(
       CreateMediaRequestSchema.safeParse({ ...valid, originalContentType: 'image/tiff' }).success,
+    ).toBe(false)
+    expect(
+      CreateMediaRequestSchema.safeParse({ ...valid, originalContentType: 'image/*' }).success,
+    ).toBe(false)
+    expect(
+      CreateMediaRequestSchema.safeParse({ ...valid, originalContentType: 'video/*' }).success,
     ).toBe(false)
   })
 

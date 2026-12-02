@@ -11,8 +11,8 @@ export type MediaKind = 'photo' | 'video'
 
 /**
  * Derived size tiers stored in R2 alongside the original.
- * - `thumb`   — ~320px JPEG, grid (for videos: small poster frame)
- * - `display` — ~1600px JPEG, lightbox (for videos: full poster frame)
+ * - `thumb`   — fixed max-edge 320px JPEG, grid (for videos: small poster frame)
+ * - `display` — fixed max-edge 1600px JPEG, lightbox (for videos: full poster frame)
  * - `original`— the uploaded file, fetched on explicit action / video playback
  */
 export type SizeTier = 'thumb' | 'display' | 'original'

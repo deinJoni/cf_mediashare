@@ -26,8 +26,8 @@ async function bodyText(response: Response): Promise<string> {
 }
 
 async function createPresign(
-  email = USERS.alice.email,
-  groupId = GROUPS.alpha.id,
+  email: string = USERS.alice.email,
+  groupId: string = GROUPS.alpha.id,
 ): Promise<PresignUploadResponse> {
   const response = await apiJson('/api/uploads/presign', {
     method: 'POST',
@@ -152,6 +152,29 @@ describe('PUT /api/upload-proxy/:groupId/:mediaId/:fileName', () => {
     )
 
     await expectApiError(response, 403, 'forbidden')
+  })
+
+  it('percent-encodes arbitrary group ids in targets and decodes them back to the same R2 key', async () => {
+    const groupId = 'family/2024 photos?#%'
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO groups (id, name) VALUES (?, ?)').bind(groupId, 'Special Group'),
+      env.DB.prepare('INSERT INTO memberships (user_id, group_id) VALUES (?, ?)').bind(
+        USERS.alice.id,
+        groupId,
+      ),
+    ])
+
+    const presign = await createPresign(USERS.alice.email, groupId)
+    const encodedGroupId = encodeURIComponent(groupId)
+    expect(presign.uploads.original.url).toBe(
+      `/api/upload-proxy/${encodedGroupId}/${presign.mediaId}/original.jpg`,
+    )
+
+    const payload = encode('special group original bytes')
+    const putResponse = await putUploadTarget(presign.uploads.original, payload, USERS.alice.email)
+    expect(putResponse.status).toBe(200)
+    const keys = mediaKeys(groupId, presign.mediaId, 'jpg')
+    expect(await env.MEDIA_BUCKET.head(keys.original)).not.toBeNull()
   })
 
   it('rejects malformed media ids and file names so the proxy cannot write arbitrary keys', async () => {

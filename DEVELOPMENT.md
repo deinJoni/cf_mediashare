@@ -149,7 +149,7 @@ Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional/pos
 - [x] `README` + `DEPLOY.md` (clone → provision → configure Access → deploy)
 - [x] Scripted, idempotent provisioning (R2 + D1 + CORS + migrations)
 - [ ] Fresh-clone config validation and a supported operator-overlay pattern for personalized identifiers (release hardening)
-- [x] Sensible default vars (size tiers, file types/limits)
+- [x] Sensible defaults (derivative size tiers and file-type allowlists are fixed shared constants; the upload byte ceiling is a validated var)
 - [x] Admin UI for invites + group assignment (members/groups CRUD + membership matrix; optional Cloudflare Access allow-list sync)
 - [x] `LICENSE` (MIT) + `CONTRIBUTING.md`
 

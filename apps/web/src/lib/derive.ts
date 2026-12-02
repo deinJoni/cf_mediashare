@@ -5,15 +5,19 @@
  */
 import {
   ALLOWED_IMAGE_TYPES,
-  ALLOWED_VIDEO_TYPES,
   DERIVED_JPEG_QUALITY,
   DISPLAY_MAX_PX,
+  isAllowedOriginalType,
   THUMB_MAX_PX,
   type MediaKind,
+  type OriginalContentType,
 } from '@cf-mediashare/shared'
+import { createAbortError, throwIfAborted, withAbort } from './abort.js'
 
 export interface Derived {
   kind: MediaKind
+  /** Narrowed by the same allowlist the upload contract validates. */
+  originalContentType: OriginalContentType
   width: number | null
   height: number | null
   /** Seconds, videos only. */
@@ -35,12 +39,12 @@ const EXT_BY_MIME: Record<string, string> = {
   'video/webm': 'webm',
 }
 
-/** Kind for an accepted file, or null when the type isn't supported (e.g. HEIC). */
-export function kindForFile(file: File): MediaKind | null {
-  if ((ALLOWED_IMAGE_TYPES as readonly string[]).includes(file.type)) return 'photo'
-  if ((ALLOWED_VIDEO_TYPES as readonly string[]).includes(file.type)) return 'video'
-  return null
-}
+/**
+ * Bound each wait for a video metadata/seek event. Corrupt or half-supported
+ * files can otherwise stall forever without firing either `loadedmetadata` or
+ * `seeked` (or even `error`) on some browser/codec combinations.
+ */
+const VIDEO_EVENT_TIMEOUT_MS = 10_000
 
 /** Extension from the file name when sane, otherwise mapped from the MIME type. */
 function extForFile(file: File): string {
@@ -77,21 +81,57 @@ function rasterToJpeg(
   })
 }
 
-async function derivePhoto(file: File): Promise<Derived> {
-  let bitmap: ImageBitmap
+async function derivePhoto(
+  file: File,
+  originalContentType: OriginalContentType,
+  signal: AbortSignal | undefined,
+): Promise<Derived> {
+  throwIfAborted(signal)
+
+  let bitmapPromise: Promise<ImageBitmap>
   try {
     // createImageBitmap applies EXIF orientation by default.
-    bitmap = await createImageBitmap(file)
-  } catch {
-    throw new Error(`This browser can't decode "${file.name}" (${file.type || 'unknown type'})`)
+    bitmapPromise = createImageBitmap(file)
+  } catch (err) {
+    throw new Error(`This browser can't decode "${file.name}" (${file.type || 'unknown type'})`, {
+      cause: err,
+    })
   }
+
+  // Browsers do not expose a way to abort createImageBitmap's decode work. If
+  // cancellation wins the race, close the bitmap whenever the background decode
+  // eventually finishes rather than leaking it; withAbort settles this pipeline
+  // promptly either way.
+  if (signal) {
+    void bitmapPromise.then(
+      (bitmap) => {
+        if (signal.aborted) bitmap.close()
+      },
+      () => {},
+    )
+  }
+
+  let bitmap: ImageBitmap
   try {
-    const [display, thumb] = await Promise.all([
+    bitmap = await withAbort(bitmapPromise, signal)
+  } catch (err) {
+    if (signal?.aborted) throw err
+    throw new Error(`This browser can't decode "${file.name}" (${file.type || 'unknown type'})`, {
+      cause: err,
+    })
+  }
+
+  try {
+    throwIfAborted(signal)
+    const rendering = Promise.all([
       rasterToJpeg(bitmap, bitmap.width, bitmap.height, DISPLAY_MAX_PX),
       rasterToJpeg(bitmap, bitmap.width, bitmap.height, THUMB_MAX_PX),
     ])
+    const [display, thumb] = await withAbort(rendering, signal)
+    throwIfAborted(signal)
     return {
       kind: 'photo',
+      originalContentType,
       width: bitmap.width,
       height: bitmap.height,
       duration: null,
@@ -127,7 +167,13 @@ function placeholderJpeg(maxEdge: number): Promise<Blob> {
   })
 }
 
-function deriveVideo(file: File): Promise<Derived> {
+function deriveVideo(
+  file: File,
+  originalContentType: OriginalContentType,
+  signal: AbortSignal | undefined,
+): Promise<Derived> {
+  throwIfAborted(signal)
+
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file)
     const video = document.createElement('video')
@@ -135,78 +181,167 @@ function deriveVideo(file: File): Promise<Derived> {
     video.playsInline = true
     video.preload = 'metadata'
 
-    const finish = (result: Derived) => {
+    let settled = false
+    let fallbackStarted = false
+    let eventTimeout: number | undefined
+    let width: number | null = null
+    let height: number | null = null
+    let duration: number | null = null
+
+    function clearEventTimeout() {
+      if (eventTimeout !== undefined) window.clearTimeout(eventTimeout)
+      eventTimeout = undefined
+    }
+
+    function cleanup() {
+      clearEventTimeout()
+      signal?.removeEventListener('abort', onAbort)
+      video.removeEventListener('error', onError)
+      video.removeEventListener('loadedmetadata', onLoadedMetadata)
+      video.removeEventListener('seeked', onSeeked)
       URL.revokeObjectURL(url)
       video.removeAttribute('src')
       video.load()
+    }
+
+    function finish(result: Derived) {
+      if (settled) return
+      settled = true
+      cleanup()
       resolve(result)
     }
-    const fail = (err: Error) => {
-      URL.revokeObjectURL(url)
+
+    function fail(err: Error) {
+      if (settled) return
+      settled = true
+      cleanup()
       reject(err)
     }
 
-    const fallback = async (
-      width: number | null,
-      height: number | null,
-      duration: number | null,
-    ) => {
+    function onAbort() {
+      fail(createAbortError())
+    }
+
+    /**
+     * Keep the upload alive with a neutral poster when the browser can't decode
+     * or capture frames. The wait timeout intentionally ends here: the timeout
+     * bounds stuck metadata/seek events, not the short canvas encode itself.
+     */
+    async function fallback() {
+      if (settled || fallbackStarted) return
+      fallbackStarted = true
+      clearEventTimeout()
       try {
-        const [display, thumb] = await Promise.all([
-          placeholderJpeg(DISPLAY_MAX_PX),
-          placeholderJpeg(THUMB_MAX_PX),
-        ])
-        finish({ kind: 'video', width, height, duration, ext: extForFile(file), thumb, display })
+        const [display, thumb] = await withAbort(
+          Promise.all([placeholderJpeg(DISPLAY_MAX_PX), placeholderJpeg(THUMB_MAX_PX)]),
+          signal,
+        )
+        finish({
+          kind: 'video',
+          originalContentType,
+          width,
+          height,
+          duration,
+          ext: extForFile(file),
+          thumb,
+          display,
+        })
       } catch (err) {
         fail(err instanceof Error ? err : new Error('Poster generation failed'))
       }
     }
 
-    video.onerror = () => void fallback(null, null, null)
+    function armEventTimeout() {
+      clearEventTimeout()
+      eventTimeout = window.setTimeout(() => {
+        void fallback()
+      }, VIDEO_EVENT_TIMEOUT_MS)
+    }
 
-    video.onloadedmetadata = () => {
-      const { videoWidth, videoHeight } = video
-      const duration = Number.isFinite(video.duration) ? video.duration : null
-      if (!videoWidth || !videoHeight) {
-        void fallback(null, null, duration)
-        return
-      }
-      // Seek a beat in so the poster isn't a black first frame.
-      video.currentTime = Math.min(0.5, (duration ?? 1) / 10)
-      video.onseeked = async () => {
-        try {
-          const [display, thumb] = await Promise.all([
+    async function capturePoster(videoWidth: number, videoHeight: number) {
+      clearEventTimeout()
+      try {
+        const [display, thumb] = await withAbort(
+          Promise.all([
             rasterToJpeg(video, videoWidth, videoHeight, DISPLAY_MAX_PX),
             rasterToJpeg(video, videoWidth, videoHeight, THUMB_MAX_PX),
-          ])
-          finish({
-            kind: 'video',
-            width: videoWidth,
-            height: videoHeight,
-            duration,
-            ext: extForFile(file),
-            thumb,
-            display,
-          })
-        } catch {
+          ]),
+          signal,
+        )
+        finish({
+          kind: 'video',
+          originalContentType,
+          width: videoWidth,
+          height: videoHeight,
+          duration,
+          ext: extForFile(file),
+          thumb,
+          display,
+        })
+      } catch (err) {
+        if (signal?.aborted) {
+          fail(err instanceof Error ? err : createAbortError())
+        } else {
           // Codec quirks (e.g. some .mov) can poison drawImage — keep the upload alive.
-          void fallback(videoWidth, videoHeight, duration)
+          await fallback()
         }
       }
     }
 
+    function onError() {
+      void fallback()
+    }
+
+    function onLoadedMetadata() {
+      if (settled || fallbackStarted) return
+      width = video.videoWidth > 0 ? video.videoWidth : null
+      height = video.videoHeight > 0 ? video.videoHeight : null
+      duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : null
+      if (width === null || height === null) {
+        void fallback()
+        return
+      }
+
+      // Seek a beat in so the poster isn't a black first frame. Restart the
+      // bounded wait: a stalled seek is just as fatal to the event pipeline as
+      // stalled metadata, but gets its own full timeout window.
+      armEventTimeout()
+      try {
+        video.currentTime = Math.min(0.5, (duration ?? 1) / 10)
+      } catch {
+        void fallback()
+      }
+    }
+
+    function onSeeked() {
+      if (settled || fallbackStarted || width === null || height === null) return
+      void capturePoster(width, height)
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+    video.addEventListener('error', onError)
+    video.addEventListener('loadedmetadata', onLoadedMetadata)
+    video.addEventListener('seeked', onSeeked)
+
+    armEventTimeout()
     video.src = url
   })
 }
 
 /** Derive everything needed to upload `file`. Throws for unsupported types. */
-export function deriveForFile(file: File): Promise<Derived> {
-  const kind = kindForFile(file)
-  if (kind === null) {
+export function deriveForFile(file: File, signal?: AbortSignal): Promise<Derived> {
+  throwIfAborted(signal)
+  const originalContentType = file.type
+  if (!isAllowedOriginalType(originalContentType)) {
     throw new Error(
       `"${file.name}" isn't a supported type${file.type ? ` (${file.type})` : ''}. ` +
         'Photos: JPEG/PNG/WebP/GIF/AVIF. Videos: MP4/MOV/WebM.',
     )
   }
-  return kind === 'photo' ? derivePhoto(file) : deriveVideo(file)
+  const kind: MediaKind = (ALLOWED_IMAGE_TYPES as readonly string[]).includes(originalContentType)
+    ? 'photo'
+    : 'video'
+  return kind === 'photo'
+    ? derivePhoto(file, originalContentType, signal)
+    : deriveVideo(file, originalContentType, signal)
 }

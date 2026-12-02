@@ -31,6 +31,16 @@ export function s3Credentials(env: Env): S3Credentials | null {
 }
 
 /**
+ * Encode an R2 key for use in a URL path while preserving `/` as the key's
+ * hierarchy separator. Group ids are contractually arbitrary strings, so raw
+ * key interpolation could otherwise let `?`, `#`, or `%` change the URL's
+ * structure instead of naming bytes inside the object key.
+ */
+function r2KeyUrlPath(key: string): string {
+  return key.split('/').map(encodeURIComponent).join('/')
+}
+
+/**
  * Presign a PUT for one object. With `signQuery` only the host header is part
  * of the signature, so the client stays free to send Content-Type — R2 stores
  * it as the object's httpMetadata, which the serve path later echoes back.
@@ -47,7 +57,7 @@ export async function presignPut(
     region: 'auto',
   })
   const url = new URL(
-    `https://${creds.accountId}.r2.cloudflarestorage.com/${creds.bucketName}/${key}`,
+    `https://${creds.accountId}.r2.cloudflarestorage.com/${creds.bucketName}/${r2KeyUrlPath(key)}`,
   )
   url.searchParams.set('X-Amz-Expires', String(PRESIGN_EXPIRY_SECONDS))
   const signed = await client.sign(new Request(url.toString(), { method: 'PUT' }), {

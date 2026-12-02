@@ -13,7 +13,8 @@
  *   POST   /uploads/presign            → PresignUploadResponse (F3)
  *   PUT    /upload-proxy/:groupId/:mediaId/:fileName            (F3 fallback —
  *            same-origin upload path used when R2 S3 credentials are not
- *            configured, e.g. local dev; body = raw bytes)
+ *            configured, e.g. local dev; body = raw bytes; path params are
+ *            percent-encoded when targets are constructed)
  *   POST   /media                      → Media                 (F3 finalize)
  *   GET    /groups/:groupId/media      → ListMediaResponse     (F4)
  *   GET    /media/:id/:tier            → bytes                 (F5; tier = thumb|display|original)
@@ -38,8 +39,7 @@
 import { z } from 'zod'
 import type { Media } from './types.js'
 import {
-  ALLOWED_IMAGE_TYPES,
-  ALLOWED_VIDEO_TYPES,
+  ALLOWED_ORIGINAL_TYPES,
   LIST_MAX_LIMIT,
   MAX_CAPTION_LENGTH,
   MAX_FILE_NAME_LENGTH,
@@ -112,11 +112,6 @@ void _mediaWireGuard
 
 // --- Upload (F3) — LOCKED in Phase 2 ----------------------------------------
 
-const ORIGINAL_CONTENT_TYPES = [...ALLOWED_IMAGE_TYPES, ...ALLOWED_VIDEO_TYPES] as [
-  string,
-  ...string[],
-]
-
 /** File extension of the original, e.g. "jpg", "mp4". Lowercase, no dot. */
 export const OriginalExtSchema = z.string().regex(/^[a-z0-9]{1,8}$/)
 
@@ -128,7 +123,7 @@ export const OriginalExtSchema = z.string().regex(/^[a-z0-9]{1,8}$/)
 export const PresignUploadRequestSchema = z.object({
   groupId: z.string().min(1),
   kind: MediaKindSchema,
-  originalContentType: z.enum(ORIGINAL_CONTENT_TYPES),
+  originalContentType: z.enum(ALLOWED_ORIGINAL_TYPES),
   originalExt: OriginalExtSchema,
   originalSizeBytes: z.number().int().positive(),
 })
@@ -138,7 +133,8 @@ export type PresignUploadRequest = z.infer<typeof PresignUploadRequestSchema>
  * One upload target. `url` is either an absolute presigned R2 (S3 API) URL —
  * bytes go directly to R2, never through the Worker — or a relative
  * `/api/upload-proxy/...` URL when S3 credentials are not configured.
- * The client must PUT with exactly `headers` set (plus Content-Type).
+ * The client must PUT with exactly `headers` set (plus Content-Type) and must
+ * treat `url` as opaque rather than constructing or rewriting it client-side.
  */
 export const UploadTargetSchema = z.object({
   url: z.string(),
@@ -167,7 +163,7 @@ export const CreateMediaRequestSchema = z.object({
   groupId: z.string().min(1),
   kind: MediaKindSchema,
   originalExt: OriginalExtSchema,
-  originalContentType: z.enum(ORIGINAL_CONTENT_TYPES),
+  originalContentType: z.enum(ALLOWED_ORIGINAL_TYPES),
   fileName: z.string().min(1).max(MAX_FILE_NAME_LENGTH),
   width: z.number().int().positive().nullable(),
   height: z.number().int().positive().nullable(),

@@ -1,7 +1,12 @@
 import { Hono } from 'hono'
-import { DERIVED_CONTENT_TYPE, PresignUploadRequestSchema } from '@cf-mediashare/shared'
+import {
+  DERIVED_CONTENT_TYPE,
+  PresignUploadRequestSchema,
+  uploadProxyUrl,
+} from '@cf-mediashare/shared'
 import type { OkResponse, PresignUploadResponse, UploadTarget } from '@cf-mediashare/shared'
 import type { AppBindings } from '../env.js'
+import { maxUploadBytes } from '../lib/config.js'
 import { getMediaById, isMember } from '../lib/db.js'
 import { apiError, zodMessage } from '../lib/errors.js'
 import { mediaKeys } from '../lib/keys.js'
@@ -27,9 +32,10 @@ export const uploadRoutes = new Hono<AppBindings>()
     if (!(await isMember(c.env.DB, user.id, body.groupId))) {
       return c.json(apiError('forbidden'), 403)
     }
-    if (body.originalSizeBytes > Number(c.env.MAX_UPLOAD_BYTES)) {
+    const maxBytes = maxUploadBytes(c.env)
+    if (body.originalSizeBytes > maxBytes) {
       return c.json(
-        apiError('payload_too_large', `Original exceeds the ${c.env.MAX_UPLOAD_BYTES} byte limit`),
+        apiError('payload_too_large', `Original exceeds the ${maxBytes} byte limit`),
         413,
       )
     }
@@ -57,7 +63,7 @@ export const uploadRoutes = new Hono<AppBindings>()
       uploads = { original, display, thumb }
     } else {
       const proxyTarget = (fileName: string, contentType: string): UploadTarget => ({
-        url: `/api/upload-proxy/${body.groupId}/${mediaId}/${fileName}`,
+        url: uploadProxyUrl(body.groupId, mediaId, fileName),
         method: 'PUT',
         headers: { 'Content-Type': contentType },
       })
@@ -103,11 +109,9 @@ export const uploadRoutes = new Hono<AppBindings>()
     if (!Number.isFinite(contentLength)) {
       return c.json(apiError('length_required', 'Content-Length is required'), 411)
     }
-    if (contentLength > Number(c.env.MAX_UPLOAD_BYTES)) {
-      return c.json(
-        apiError('payload_too_large', `Upload exceeds the ${c.env.MAX_UPLOAD_BYTES} byte limit`),
-        413,
-      )
+    const maxBytes = maxUploadBytes(c.env)
+    if (contentLength > maxBytes) {
+      return c.json(apiError('payload_too_large', `Upload exceeds the ${maxBytes} byte limit`), 413)
     }
 
     // Stream straight into R2; the request Content-Type becomes the object's

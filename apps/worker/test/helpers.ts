@@ -229,7 +229,7 @@ export async function seedMedia(options: SeedMediaOptions = {}): Promise<SeededM
 }
 
 export function validPresignRequest(
-  groupId = GROUPS.alpha.id,
+  groupId: string = GROUPS.alpha.id,
   overrides: Partial<PresignUploadRequest> = {},
 ): PresignUploadRequest {
   return {
@@ -272,8 +272,8 @@ export interface UploadPhotoOptions {
  * when they need to interrupt or mutate the flow.
  */
 export async function uploadPhoto(
-  email = USERS.alice.email,
-  groupId = GROUPS.alpha.id,
+  email: string = USERS.alice.email,
+  groupId: string = GROUPS.alpha.id,
   options: UploadPhotoOptions = {},
 ): Promise<Media> {
   const originalBytes = options.originalBytes ?? bytes('tiny original jpeg payload')

@@ -87,7 +87,7 @@ pnpm exec wrangler d1 execute cf-mediashare-db --remote --file scripts/setup/see
 
 `scripts/setup/seed.sql` is gitignored because it usually contains real member emails. `scripts/setup/seed.example.sql` is only an example. For local dev, `pnpm seed:local` applies the example file as-is; for production you copy/edit/apply it manually as shown here.
 
-Emails must match what members sign in to Access with (matching is case-insensitive). `is_admin = 1` users can delete/recaption anyone's media **and** reach the Admin screen; everyone else manages only their own uploads.
+Use lowercase emails in seed SQL; lowercase is the canonical form written by in-app invites. Lookup is case-insensitive, so a legacy manually seeded mixed-case row still matches the Access sign-in email, but canonical lowercase rows avoid case-only duplicates. `is_admin = 1` users can delete/recaption anyone's media **and** reach the Admin screen; everyone else manages only their own uploads.
 
 ## 5. R2 credentials for direct uploads
 
