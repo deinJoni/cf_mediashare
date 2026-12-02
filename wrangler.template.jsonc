@@ -16,6 +16,13 @@
     "enabled": true,
   },
 
+  // Daily storage reconciliation: expired upload sessions become durable purge
+  // tasks, orphaned R2 objects are swept, and failed purges are retried. The
+  // same sweep can be run on demand with POST /api/admin/reconcile.
+  "triggers": {
+    "crons": ["17 3 * * *"],
+  },
+
   // Server-side bulk zips (GET /api/groups/:id/archive) CRC32 every streamed
   // byte — CPU-bound at roughly 1.5-2 s of CPU per GiB zipped (measured in
   // node/V8, same JIT family as workerd: packages/shared/bench/zip-bench.mjs).

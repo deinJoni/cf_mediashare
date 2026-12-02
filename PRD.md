@@ -106,8 +106,9 @@ A deployer needs only a **Cloudflare account**. The deployment is one Worker wit
 
 - Uploader (and operator/admin) can delete a media item; deletion removes the D1 row and all R2 keys for that item.
 - Edit caption.
-- Admin deletion of a member or group cascades the dependent media/membership rows explicitly and then purges the associated R2 objects best-effort; blob-cleanup failures are logged rather than leaving dangling D1 rows.
-- _Accept:_ deletion removes original, display, and thumb from R2 in the normal path.
+- Admin deletion of a member or group cascades the dependent media/membership rows explicitly and durably queues the associated R2 objects for best-effort, retryable cleanup; blob-cleanup failures are observable rather than leaving dangling D1 rows or silent orphans.
+- Abandoned pending uploads are expired by the storage reconciler, and unreferenced R2 objects are swept from the app's dedicated bucket.
+- _Accept:_ deletion removes original, display, and thumb from R2 in the normal path, with failures retried by reconciliation.
 
 ### F8. Metadata
 

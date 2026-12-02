@@ -12,11 +12,13 @@ import type { AppBindings } from '../env.js'
 import { maxUploadBytes } from '../lib/config.js'
 import { decodeCursor, encodeCursor } from '../lib/cursor.js'
 import {
-  deleteMediaRow,
+  deleteMediaAndEnqueuePurge,
+  finalizeMediaSession,
   getMediaById,
-  insertMedia,
+  getUploadSessionById,
   isMember,
   listGroupMedia,
+  reapUploadSession,
   rowToMedia,
   updateMediaCaption,
 } from '../lib/db.js'
@@ -29,7 +31,7 @@ import {
 } from '../lib/conditional.js'
 import type { ValidatorState } from '../lib/conditional.js'
 import { attachmentDisposition, resolveRange } from '../lib/http.js'
-import { mediaKeys } from '../lib/keys.js'
+import { purgeQueuedKeys } from '../lib/reconcile.js'
 import { kindMatchesContentType } from '../lib/validate.js'
 
 /**
@@ -45,9 +47,10 @@ async function canManage(db: D1Database, user: User, row: MediaRow): Promise<boo
 
 export const mediaRoutes = new Hono<AppBindings>()
   /**
-   * `POST /api/media` (F3 finalize) — after all three PUTs succeed. Keys are
-   * re-derived (never trusted from the client) and verified to exist in R2
-   * before the row lands in D1, so the gallery can't reference missing bytes.
+   * `POST /api/media` (F3 finalize) — after all three PUTs succeed. The pending
+   * session supplies the keys (never the client), all object heads are validated,
+   * and the media row/session retirement commit atomically, so the gallery can't
+   * reference missing bytes and a reconciler can't purge a winning finalize.
    */
   .post('/media', async (c) => {
     const raw: unknown = await c.req.json().catch(() => undefined)
@@ -79,7 +82,37 @@ export const mediaRoutes = new Hono<AppBindings>()
       return c.json(apiError('conflict', 'Media id already finalized'), 409)
     }
 
-    const keys = mediaKeys(body.groupId, body.mediaId, body.originalExt)
+    // Finalize is bound to the pending session created at presign. This makes
+    // stale/unknown ids explicit instead of treating any well-formed UUID as a
+    // writable media allocation, and it lets the worker compare the finalize
+    // fields with the original allocation rather than trusting the client.
+    const session = await getUploadSessionById(c.env.DB, body.mediaId)
+    if (!session) {
+      return c.json(
+        apiError('upload_session_not_found', 'Upload session not found or already reconciled'),
+        404,
+      )
+    }
+    if (session.uploader_id !== user.id) {
+      return c.json(apiError('conflict', 'Upload session belongs to another member'), 409)
+    }
+    if (
+      session.group_id !== body.groupId ||
+      session.kind !== body.kind ||
+      session.original_ext !== body.originalExt ||
+      session.original_content_type !== body.originalContentType
+    ) {
+      return c.json(
+        apiError('upload_session_mismatch', 'Finalize fields do not match the presigned upload'),
+        400,
+      )
+    }
+
+    const keys = {
+      original: session.r2_key_original,
+      display: session.r2_key_display,
+      thumb: session.r2_key_thumb,
+    }
     const [original, display, thumb] = await Promise.all([
       c.env.MEDIA_BUCKET.head(keys.original),
       c.env.MEDIA_BUCKET.head(keys.display),
@@ -90,41 +123,89 @@ export const mediaRoutes = new Hono<AppBindings>()
     }
 
     // Presign checks the *claimed* size; this checks what actually landed in
-    // R2 — the only enforcement point on the direct-to-R2 path.
+    // R2 — the only enforcement point on the direct-to-R2 path. An oversized
+    // original can never satisfy this session (the exact-size check below
+    // would fail too), so retire the session immediately instead of leaving
+    // certain garbage for the daily sweep.
     const maxBytes = maxUploadBytes(c.env)
     if (original.size > maxBytes) {
-      await c.env.MEDIA_BUCKET.delete([keys.original, keys.display, keys.thumb])
+      if (await reapUploadSession(c.env.DB, session, 'invalid_finalize')) {
+        await purgeQueuedKeys(c.env.DB, c.env.MEDIA_BUCKET, [
+          keys.original,
+          keys.display,
+          keys.thumb,
+        ])
+      }
       return c.json(
         apiError('payload_too_large', `Original exceeds the ${maxBytes} byte limit`),
         413,
       )
     }
 
+    if (original.size !== session.claimed_size_bytes) {
+      return c.json(
+        apiError(
+          'upload_size_mismatch',
+          `Original is ${original.size} bytes but presign claimed ${session.claimed_size_bytes}`,
+        ),
+        400,
+      )
+    }
+
+    if (original.httpMetadata?.contentType !== session.original_content_type) {
+      return c.json(
+        apiError('upload_invalid', 'Original object content type does not match the session'),
+        400,
+      )
+    }
+    if (
+      display.size === 0 ||
+      thumb.size === 0 ||
+      display.size > maxBytes ||
+      thumb.size > maxBytes ||
+      display.httpMetadata?.contentType !== DERIVED_CONTENT_TYPE ||
+      thumb.httpMetadata?.contentType !== DERIVED_CONTENT_TYPE
+    ) {
+      return c.json(
+        apiError(
+          'upload_invalid',
+          'Display and thumb objects must be non-empty JPEG derivatives within the upload limit',
+        ),
+        400,
+      )
+    }
+
+    let inserted = false
     try {
-      await insertMedia(c.env.DB, {
+      inserted = await finalizeMediaSession(c.env.DB, {
         id: body.mediaId,
-        groupId: body.groupId,
+        groupId: session.group_id,
         uploaderId: user.id,
-        kind: body.kind,
+        kind: session.kind,
         keys,
         width: body.width,
         height: body.height,
         duration: body.duration,
         caption: body.caption ?? null,
         fileName: body.fileName,
-        contentType: body.originalContentType,
-        // What actually landed in R2, not what the client claimed at presign.
+        contentType: session.original_content_type,
+        // What actually landed in R2, now known to match the presign claim.
         sizeBytes: original.size,
       })
     } catch (err) {
-      if (err instanceof Error && err.message.includes('UNIQUE')) {
-        // Lost the race with a concurrent retry of the same finalize — same
-        // idempotency rule as the pre-check above.
-        const winner = await getMediaById(c.env.DB, body.mediaId)
-        if (winner && winner.uploader_id === user.id) return c.json(rowToMedia(winner))
-        return c.json(apiError('conflict', 'Media id already finalized'), 409)
-      }
-      throw err
+      if (!(err instanceof Error && err.message.includes('UNIQUE'))) throw err
+    }
+
+    if (!inserted) {
+      // Either a concurrent retry won, or a reconciler/cascade deleted the
+      // session between validation and the atomic finalize batch.
+      const winner = await getMediaById(c.env.DB, body.mediaId)
+      if (winner && winner.uploader_id === user.id) return c.json(rowToMedia(winner))
+      if (winner) return c.json(apiError('conflict', 'Media id already finalized'), 409)
+      return c.json(
+        apiError('upload_session_not_found', 'Upload session expired or was reconciled'),
+        404,
+      )
     }
 
     // Read back for the server-assigned created_at (column DEFAULT).
@@ -394,10 +475,18 @@ export const mediaRoutes = new Hono<AppBindings>()
       return c.json(apiError('forbidden'), 403)
     }
 
-    // R2 first, row second: if the blob delete fails midway the row survives,
-    // so the operation stays visible and can simply be retried.
-    await c.env.MEDIA_BUCKET.delete([row.r2_key_original, row.r2_key_display, row.r2_key_thumb])
-    await deleteMediaRow(c.env.DB, row.id)
+    // D1 is authoritative here too: atomically swap the row for durable purge
+    // tasks, then perform the best-effort blob delete. If R2 fails, the tasks
+    // remain visible to the reconciler instead of forcing either a dangling
+    // row (D1-first without a queue) or an invisible orphan (failed R2-first
+    // delete after some keys were already gone).
+    const keys = {
+      original: row.r2_key_original,
+      display: row.r2_key_display,
+      thumb: row.r2_key_thumb,
+    }
+    await deleteMediaAndEnqueuePurge(c.env.DB, row.id, keys)
+    await purgeQueuedKeys(c.env.DB, c.env.MEDIA_BUCKET, [keys.original, keys.display, keys.thumb])
 
     const body: OkResponse = { ok: true }
     return c.json(body)

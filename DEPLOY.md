@@ -126,10 +126,35 @@ Visit the Worker URL — Access should challenge you, and after signing in you'l
 Once an admin is signed in, an **Admin** link appears in the top bar (admins only). It manages everything that used to need a seed edit:
 
 - **Invite / remove members**, toggle who's an admin.
-- **Create / rename / delete groups.** Deleting a group or a member also deletes the media scoped to them — D1 rows are removed authoritatively and R2 blob cleanup is best-effort (failures are logged rather than leaving dangling rows).
+- **Create / rename / delete groups.** Deleting a group or a member also deletes the media scoped to them — D1 rows are removed authoritatively and their R2 keys are durably queued for best-effort cleanup.
 - **Assign members to groups** via a members × groups checkbox matrix.
 
 The app's two membership layers stay distinct: D1 (which the Worker enforces on every request — the authoritative gate) and the **Cloudflare Access allow-list** (the outer gate that decides who can load the app at all). By default the Admin UI edits D1 only and reminds you to keep the Access policy in step by hand.
+
+## Storage reconciliation and deletion ordering
+
+The Worker runs a daily storage reconciliation pass (`17 3 * * *` in the committed template). An admin can run the same pass immediately from **Admin → Storage maintenance → Run storage cleanup**, or with:
+
+```bash
+curl -X POST https://<worker-url>/api/admin/reconcile
+```
+
+(Through Cloudflare Access, browser/session authentication or a service token is required just like any other API call.)
+
+The pass does three kinds of work:
+
+1. expires pending upload sessions after 24 hours and queues any partial original/display/thumb objects for deletion;
+2. scans the R2 bucket for objects that have no `media`, `upload_sessions`, or `r2_purge_tasks` reference and queues those orphans;
+3. retries the durable purge queue and reports how many tasks were purged, failed, or remain queued.
+
+Deletion is consistently **D1-authoritative with durable follow-up cleanup**. Media rows, pending-upload rows, and admin cascades are removed in D1 transactions that also copy their object keys into `r2_purge_tasks`; R2 deletion is then best-effort and retryable. This avoids dangling member-visible rows if R2 is unavailable, while failed cleanup remains observable in the reconcile report (`purgeTasksRemaining` / `purgeTasksFailed`) and in the task rows' `last_error` instead of silently accumulating forever.
+
+Operational caveats:
+
+- Use a **dedicated R2 bucket** for this app. The orphan sweep intentionally deletes objects with no D1 reference; unrelated objects placed in the same bucket are treated as orphans.
+- The orphan sweep is a whole-bucket `list()` on every run, so its cost and runtime scale with object count. That tradeoff is appropriate for the small trusted-group deployments this project targets. If a bucket grows very large, reduce the cron cadence in your gitignored `wrangler.jsonc` rather than disabling reconciliation entirely.
+- Each run bounds its D1 work, so a large backlog may take several daily/manual passes to drain.
+- Existing deployments upgrading to this version must apply the additive D1 migration (`pnpm migrate:remote`) and copy the `triggers.crons` block from `wrangler.template.jsonc` into their existing gitignored `wrangler.jsonc`; setup only creates that overlay on first use and does not rewrite it in place.
 
 ### Optional: sync invites into Cloudflare Access automatically
 

@@ -180,6 +180,11 @@ describe('explicit admin-gate matrix', () => {
       method: 'DELETE',
       path: `/api/admin/groups/${GROUPS.empty.id}`,
     },
+    {
+      name: 'run storage reconciliation',
+      method: 'POST',
+      path: '/api/admin/reconcile',
+    },
   ]
 
   for (const endpoint of adminEndpoints) {
