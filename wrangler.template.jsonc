@@ -42,7 +42,7 @@
     "directory": "apps/web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"],
+    "run_worker_first": ["/api/*", "/mcp"],
   },
 
   // Blob storage: originals + derived sizes (thumb/display). Free egress.
@@ -81,6 +81,11 @@
     // Positive decimal integer byte ceiling for one single-PUT upload (5 GiB default).
     // Deploy validation fails fast if this is missing or not valid numeric text.
     "MAX_UPLOAD_BYTES": "5368709120",
+    // Optional agent-facing MCP endpoint. Keep disabled unless the operator
+    // deliberately enables and protects it (see DEPLOY.md).
+    "MCP_ENABLED": "false",
+    // Maximum derivative bytes buffered/base64-encoded for one MCP resource read.
+    "MCP_MAX_RESOURCE_BYTES": "8388608",
     // Cloudflare account id — builds the R2 S3 endpoint for presigning.
     // `pnpm run setup` fills this in.
     "CF_ACCOUNT_ID": "",

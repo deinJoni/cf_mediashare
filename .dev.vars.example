@@ -8,6 +8,10 @@
 DEV_STUB_ACCESS="true"
 DEV_STUB_EMAIL="alice@example.com"
 
+# Optional MCP endpoint for local agent testing. Wrangler dev lets .dev.vars
+# override the production-style "false" default in the generated wrangler.jsonc.
+MCP_ENABLED="true"
+
 # Cloudflare Access (Zero Trust) — fill these for real JWT verification.
 # ACCESS_TEAM_DOMAIN="your-team.cloudflareaccess.com"
 # ACCESS_AUD="<application-audience-tag-from-access>"

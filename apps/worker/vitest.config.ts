@@ -26,6 +26,7 @@ export default defineConfig(async () => {
             R2_BUCKET_NAME: 'test-media',
             DEV_STUB_ACCESS: 'true',
             DEV_STUB_EMAIL: 'alice@example.com',
+            MCP_ENABLED: 'true',
             TEST_MIGRATIONS: migrations,
           },
           d1Databases: { DB: 'test-d1' },

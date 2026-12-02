@@ -17,6 +17,10 @@ export interface Env {
   ACCESS_TEAM_DOMAIN: string
   ACCESS_AUD: string
   MAX_UPLOAD_BYTES: string
+  /** Optional agent-facing MCP server. Disabled unless exactly "true". */
+  MCP_ENABLED?: string
+  /** Maximum derivative bytes buffered for one MCP resource read. */
+  MCP_MAX_RESOURCE_BYTES?: string
   /** Cloudflare account id — needed to build the R2 S3 endpoint for presigning. */
   CF_ACCOUNT_ID: string
   /** Must match the `bucket_name` of the MEDIA_BUCKET binding. */

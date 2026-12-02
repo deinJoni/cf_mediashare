@@ -39,6 +39,7 @@ Operator responsibility (not an upstream vulnerability by itself):
 - keeping Cloudflare Access policies aligned with intended membership;
 - never enabling `DEV_STUB_ACCESS` in production;
 - choosing appropriate Access login methods and session durations;
+- if optional MCP access is enabled, restricting Managed OAuth client registration/redirect URIs, treating connected agents as acting with the member's identity, and disabling `MCP_ENABLED` when agent access is not needed;
 - backing up D1/R2 data and controlling who is marked `is_admin`.
 
 ## Secret and identifier hygiene

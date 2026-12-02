@@ -4,6 +4,7 @@ import type { AppBindings, Env } from './env.js'
 import { apiError } from './lib/errors.js'
 import { deploymentVersion } from './lib/version.js'
 import { reconcileStorage } from './lib/reconcile.js'
+import { handleMcpRequest, mcpRuntime } from './mcp/server.js'
 import { accessMiddleware } from './middleware/access.js'
 import { adminMiddleware } from './middleware/admin.js'
 import { csrfMiddleware } from './middleware/csrf.js'
@@ -44,6 +45,28 @@ app.get('/api/health', (c) => {
  * security and the Worker is the single enforcement point.
  */
 app.use('/api/*', securityHeadersMiddleware, csrfMiddleware, accessMiddleware, memberMiddleware)
+
+/**
+ * The optional agent-facing MCP endpoint gets the same hardened chain as the
+ * REST API: security headers, fetch-metadata CSRF rejection (non-browser MCP
+ * clients send neither Sec-Fetch-Site nor Origin, so they pass; cross-site
+ * browser posts die here), then the outer Access identity and D1 member
+ * resolution. Managed OAuth is configured in Cloudflare Access itself; the
+ * Worker still only verifies the forwarded Access JWT. The endpoint is hidden
+ * unless explicitly enabled by the operator.
+ */
+app.use('/mcp', securityHeadersMiddleware, csrfMiddleware, accessMiddleware, memberMiddleware)
+
+app.all('/mcp', async (c) => {
+  if (c.env.MCP_ENABLED !== 'true') {
+    return c.json(apiError('not_found'), 404)
+  }
+  const response = await handleMcpRequest(c.req.raw, mcpRuntime(c.env, c.get('user')))
+  // MCP responses are personalized protocol messages. The MCP transport may
+  // stream SSE, but it must never be edge-cached or reused across members.
+  response.headers.set('cache-control', 'private, no-store')
+  return response
+})
 
 /**
  * API JSON is personalized by membership state — mark it uncacheable so no
