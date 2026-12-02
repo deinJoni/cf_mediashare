@@ -24,7 +24,10 @@ export const GROUPS = {
   empty: { id: 'group-empty', name: 'Empty Group' },
 } as const
 
-const BASE_URL = 'https://integration.test'
+// Loopback base URL: the harness simulates a local dev server, and the
+// dev-stub runtime guard (middleware/access.ts) deliberately fails closed on
+// any publicly routable host — a non-loopback URL here would 500 every request.
+const BASE_URL = 'http://localhost'
 
 export interface ApiRequestInit extends Omit<RequestInit, 'headers' | 'body'> {
   email?: string
