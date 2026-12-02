@@ -22,6 +22,7 @@ export default tseslint.config(
         AbortSignal: 'readonly',
         fetch: 'readonly',
         process: 'readonly',
+        URL: 'readonly',
       },
     },
     rules: {

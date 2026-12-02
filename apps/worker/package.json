@@ -4,8 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node ../../scripts/setup/ensure-config.mjs && node ../../scripts/setup/wait-for-web-dist.mjs && wrangler dev --config ../../wrangler.jsonc",
-    "deploy": "node ../../scripts/setup/validate-config.mjs && wrangler deploy --config ../../wrangler.jsonc",
+    "dev": "node ../../scripts/setup/ensure-config.mjs && node ../../scripts/setup/wait-for-web-dist.mjs && node ../../scripts/setup/wrangler-with-version.mjs dev --config ../../wrangler.jsonc",
+    "build": "node ../../scripts/setup/wrangler-with-version.mjs deploy --dry-run --outdir dist --config ../../wrangler.template.jsonc",
+    "deploy": "node ../../scripts/setup/validate-config.mjs && node ../../scripts/setup/wrangler-with-version.mjs deploy --config ../../wrangler.jsonc",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "lint": "eslint src test vitest.config.ts",
     "test": "vitest run"

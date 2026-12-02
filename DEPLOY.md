@@ -50,7 +50,7 @@ Cloudflare Access needs the application URL, but the workers.dev URL is easiest 
 pnpm run deploy:bootstrap
 ```
 
-This runs the same resource/account validation as a normal deploy but explicitly permits blank Access vars. Note the deployed URL (`https://cf-mediashare.<your-subdomain>.workers.dev`, unless you use a custom domain). At this point the Access vars are still empty, so protected API calls intentionally return 401 — configure Access next. Before the outer Access application exists, `curl https://<worker-url>/api/health` should return the public health JSON; after Access is enabled, an unauthenticated curl is expected to stop at the Access challenge instead.
+This runs the same resource/account validation as a normal deploy but explicitly permits blank Access vars. Note the deployed URL (`https://cf-mediashare.<your-subdomain>.workers.dev`, unless you use a custom domain). At this point the Access vars are still empty, so protected API calls intentionally return 401 — configure Access next. `curl https://<worker-url>/api/health` should return the public health JSON. The Worker intentionally keeps that probe outside its own member gate before and after Access setup; whether the outer Access layer also intercepts it depends on how your Access application/policies are scoped (see the operations smoke-check section).
 
 If you already know the final hostname — for example a custom domain, or you know your workers.dev subdomain — you may configure Access first and skip this bootstrap deploy.
 
@@ -119,7 +119,7 @@ Before building or uploading, this validates that:
 
 Foreign-looking or mismatched identifiers are errors. Permission/network limitations in optional remote checks are surfaced as warnings rather than silently ignored.
 
-Visit the Worker URL — Access should challenge you, and after signing in you'll land in your gallery. If you can reach the gallery but API calls return 401, recheck `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`; if they return 403, recheck that your Access email is seeded in D1. For scripted smoke checks after Access exists, use an Access service token or another explicitly bypassed monitoring path; a plain unauthenticated `curl` is expected to be stopped by the outer Access gate.
+Visit the Worker URL — Access should challenge you, and after signing in you'll land in your gallery. If you can reach the gallery but API calls return 401, recheck `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`; if they return 403, recheck that your Access email is seeded in D1. Then run the scripted smoke check in the operations section against `/api/health`; if your outer Access policy intercepts that deliberately public probe, use an Access service token or a narrowly scoped health-path bypass.
 
 ## 7. Manage members & groups (Admin UI)
 
@@ -197,6 +197,242 @@ This does not rely on the SameSite attribute of the `CF_Authorization` cookie, w
 
 If you customize the frontend (web workers, blob-URL images, third-party embeds), keep `apps/web/public/_headers` in sync — the comment block in that file lists exactly what each directive is there for.
 
+## Operations: deployment version + smoke verification
+
+`pnpm dev`, `pnpm build`, and `pnpm run deploy` stamp the Worker bundle at build time through Wrangler's esbuild `--define` support. The stamp is:
+
+```text
+<root package.json version>+<short git sha>
+```
+
+For example, `0.0.0+94b891a`. If the checkout has uncommitted or untracked changes in the git worktree, the stamp becomes `0.0.0+94b891a.dirty` so a production instance cannot masquerade as a clean commit. Outside a git checkout the commit degrades to `unknown`; if Wrangler is invoked without the repository's npm scripts, the endpoint degrades to `dev`/`unknown` rather than failing. Use the package scripts for deploys — a hand-run `wrangler deploy` bypasses the stamping wrapper.
+
+Package-script deploys also attach the same commit/stamp as the Wrangler version message. That makes `pnpm exec wrangler versions list --config wrangler.jsonc` operationally useful when choosing a rollback target instead of forcing you to infer commits from deploy timestamps.
+
+`GET /api/health` is deliberately public inside the Worker and now returns the stamp:
+
+```json
+{
+  "ok": true,
+  "service": "cf-mediashare",
+  "version": "0.0.0+94b891a",
+  "commit": "94b891ae7e73b75f7e3d7f9ed1189e3f0f62f167"
+}
+```
+
+This is an intentional, narrow disclosure: it contains no member, group, media, account, secret, or binding data — only which build is answering. It is outside the member gate so uptime and rollback checks do not depend on a login session. Depending on how the outer Cloudflare Access application/policies are scoped, Access may still challenge the path before the Worker sees it; see the service-token option below.
+
+After a deploy, run the repeatable smoke check against the real origin:
+
+```bash
+CF_MEDIASHARE_SMOKE_URL="https://cf-mediashare.<your-subdomain>.workers.dev" pnpm smoke
+# or, for a custom domain:
+pnpm smoke -- --url "https://photos.example.com"
+```
+
+The script checks HTTP 200, a JSON content type, the health contract, and non-empty `version`/`commit` fields. It treats the unstamped `dev`/`unknown` fallbacks as failures because they do not identify which build is serving; deploy from a git checkout through the package scripts when you need production verification. It does **not** follow redirects. You can additionally pin the expected build printed by the deploy wrapper:
+
+```bash
+pnpm smoke -- --url "https://photos.example.com" --expect-version "0.0.0+94b891a"
+```
+
+If neither an argument nor `CF_MEDIASHARE_SMOKE_URL`/`SMOKE_BASE_URL` is set, the script falls back to `https://<worker-name>.workers.dev` using the Worker name from `wrangler.jsonc`. That fallback is only a guess because real workers.dev URLs are normally `https://<worker-name>.<account-subdomain>.workers.dev`, and the account subdomain is not stored in Wrangler configuration. Prefer an explicit URL for repeatable operations.
+
+If your Access configuration intercepts `/api/health`, the script can send an Access service token without printing it:
+
+```bash
+export CF_ACCESS_CLIENT_ID="<service-token-client-id>"
+export CF_ACCESS_CLIENT_SECRET="<service-token-client-secret>"
+pnpm smoke -- --url "https://photos.example.com"
+```
+
+The smoke check proves reachability, worker liveness, JSON shape, and which build is deployed. It intentionally does **not** prove that Access login, D1 membership, uploads, media serving, or R2 writes work. Verify those authenticated flows manually in a browser after meaningful deploys: sign in, load the gallery, upload a small file, open it, and download it.
+
+## Operations: remote migration ordering
+
+The initial `pnpm run setup` already provisions D1 and applies the initial migration before the first deploy. For later schema changes, treat the database as shared state that is **not** versioned or rolled back with the Worker.
+
+Use expand-contract migrations:
+
+1. **Expand** — add tables, columns, or indexes in a backward-compatible way (new columns nullable or with safe defaults; no drops/renames).
+2. Apply the expansion remotely.
+3. Deploy code that can work with both the old and new shape.
+4. Smoke-check and keep the release long enough that you no longer expect to roll back across the change.
+5. **Contract** in a later release — remove old columns/tables or tighten constraints only after old code is gone.
+
+For a backward-compatible expansion, prefer migrating **before** deploying the code that needs it:
+
+```bash
+# Optional: inspect which migration files Wrangler has not applied yet.
+pnpm exec wrangler d1 migrations list cf-mediashare-db --remote --config wrangler.jsonc
+
+# Apply them. Equivalent to the package script `pnpm migrate:remote`.
+pnpm exec wrangler d1 migrations apply cf-mediashare-db --remote --config wrangler.jsonc
+
+pnpm run deploy
+CF_MEDIASHARE_SMOKE_URL="https://<your-worker-url>" pnpm smoke
+```
+
+Migrating first means the new Worker never starts against a schema it requires but does not yet have. The old Worker keeps working during the gap only because the migration is additive/backward-compatible — that compatibility is the operator's responsibility, not something Wrangler proves.
+
+For destructive or shape-changing migrations (drop/rename columns, change meanings, make columns non-nullable without a backfill), do **not** migrate first and do not treat rollback as safe. Split the change into expand + contract releases as above. If the application truly cannot preserve backward compatibility, stop here and redesign the migration before applying it to the only production database.
+
+Before any non-trivial migration, record recovery options:
+
+```bash
+# Logical SQL export (schema + rows; metadata only, not R2 bytes):
+mkdir -p backups
+pnpm exec wrangler d1 export cf-mediashare-db --remote \
+  --output "backups/cf-mediashare-db-$(date -u +%Y%m%dT%H%M%SZ).sql" \
+  --config wrangler.jsonc --skip-confirmation
+
+# D1 Time Travel metadata / bookmark lookup:
+pnpm exec wrangler d1 time-travel info cf-mediashare-db --config wrangler.jsonc --json
+```
+
+D1 migrations are forward-only. If a deploy fails after a migration has already run, rolling back the Worker does not un-apply the migration. Choose the next step based on schema compatibility: roll back code only when the old code still understands the migrated schema; otherwise fix forward or restore D1 deliberately (below).
+
+## Operations: rollback
+
+Cloudflare Worker versions capture the Worker's code, static assets, bindings, and compatibility/configuration state at a point in time. A rollback creates a new deployment that sends 100% of traffic to a selected prior version. It does not create a time machine for account state.
+
+List recent versions/deployments and roll back explicitly:
+
+```bash
+pnpm exec wrangler versions list --config wrangler.jsonc
+pnpm exec wrangler deployments list --config wrangler.jsonc
+
+# Prefer an explicit version id over relying on the default "previous stable" selection.
+pnpm exec wrangler rollback <VERSION_ID> --config wrangler.jsonc
+
+# Verify what is now serving:
+CF_MEDIASHARE_SMOKE_URL="https://<your-worker-url>" pnpm smoke
+```
+
+Rollback is appropriate when the regression is in Worker code or bundled frontend assets **and** the current D1 schema is still compatible with that older code. It is not a safe first response when a destructive migration, data correction, member/group deletion, or media deletion has already happened.
+
+Rollback does **not** revert:
+
+- D1 migrations or table contents.
+- R2 objects — neither accidental deletions nor newly uploaded media.
+- Cloudflare Access applications, policies, service tokens, or membership state.
+- DNS zone settings or records. (The selected Worker version's routes/custom-domain attachments are redeployed with it, but DNS itself is separate state.)
+- Your local `wrangler.jsonc`, local dev database, or git checkout.
+- Secrets as an operational rotation mechanism. Secret changes are versioned. If rollback crosses a secret change, Wrangler can hit API error 10220, list the changed secrets, and ask before retrying with force; confirming reverses **all** secret values changed since the target version, not a selective subset. Read that list carefully and never auto-confirm it blindly — rollback is not a substitute for deliberately rotating and verifying credentials.
+
+Other cautions:
+
+- Rollback is limited to the Worker's 100 most recent versions; outside that set, versions expire after 30 days unless currently deployed. Rollback history is not a backup strategy.
+- Rollback propagation is fast but not instantaneous. A browser page loaded just before rollback can reference newer hashed static assets; hard-refresh and re-run the smoke check before declaring success.
+- If the older version expects schema shape that a migration removed, rollback can make the outage worse. In that situation restore/fix the data model or roll forward with a patch instead.
+
+## Operations: backup, restore, and retention
+
+A small self-hosted deployment has two separate kinds of state with very different recovery properties:
+
+- **D1 metadata** — users, groups, memberships, captions, media rows, and the object keys that make R2 bytes meaningful.
+- **R2 media bytes** — originals plus the `display`/`thumb` derivatives. Losing these is losing the photos/videos themselves.
+
+[R2's eleven-nines durability](https://developers.cloudflare.com/r2/reference/durability/) means Cloudflare engineering protects objects against storage failure. It is **not** backup: it does not protect against accidental deletion, a bad application operation, or an attacker/operator using valid credentials. D1 Time Travel is excellent for recent mistakes inside the same Cloudflare account, but it also is not an off-account disaster recovery copy.
+
+### D1 metadata
+
+For production-storage D1 databases, [Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/) is always on and can restore to a minute within the retention window: currently 7 days on Workers Free or 30 days on Workers Paid. Check the database/storage information and available bookmark, then restore deliberately:
+
+```bash
+pnpm exec wrangler d1 info cf-mediashare-db --config wrangler.jsonc
+
+# Inspect the bookmark for a point in time:
+pnpm exec wrangler d1 time-travel info cf-mediashare-db \
+  --timestamp "2026-01-15T12:00:00Z" --config wrangler.jsonc
+
+# Restore in place to a timestamp (or pass --bookmark <bookmark> instead):
+pnpm exec wrangler d1 time-travel restore cf-mediashare-db \
+  --timestamp "2026-01-15T12:00:00Z" --config wrangler.jsonc
+```
+
+Time Travel is the preferred recovery for a bad migration or accidental `UPDATE`/`DELETE` inside its retention window. It is in-place production surgery: export the current database first if there is any chance you will need the newer state.
+
+For an off-account/logical copy, use `d1 export` as shown in the migration section. The export contains schema + rows but **not** media bytes. A running export can block other database requests, so schedule it for a quiet time (usually trivial for a family-sized table). Treat the SQL file as sensitive: it contains member emails, group names, captions, and media metadata. The documented `backups/` directory is gitignored so a dump is not accidentally committed.
+
+Restoring a SQL export is not an idempotent merge — `d1 execute` runs the SQL into whatever database you target. Import it only into an empty/fresh database, or first deliberately clear/recreate the target. A conservative disaster-recovery flow is: create a fresh D1 database, import the export there, verify it, update the gitignored `wrangler.jsonc` database name/id, redeploy, smoke-check, and only then decommission the broken database. Do not run a full dump into a live non-empty database and expect duplicate keys or stale rows to resolve themselves.
+
+### R2 media bytes
+
+R2 currently has no native object versioning or cross-bucket replication feature that makes deleted media recoverable (both are absent from its [S3 API compatibility surface](https://developers.cloudflare.com/r2/api/s3/api/)). The practical options are:
+
+1. **Accept the risk** — reasonable only if originals still exist on family devices or the library is genuinely replaceable. Without an external copy, accidental deletion or account compromise can permanently lose media.
+2. **Sync to storage you control** — a NAS, another cloud provider, or a second object-storage account using `rclone` or another S3-compatible tool. This is the recommended answer for irreplaceable family media.
+3. **Sync to a separate backup bucket/account** — better than nothing, but still consider credential/account blast radius. Do not confuse "another bucket in the same account" with off-account disaster recovery.
+
+An rclone pattern (remote names are examples) looks like:
+
+```bash
+# One-time: configure `r2` with an Object Read token for the media bucket and
+# `backup` with credentials for your independent backup destination.
+rclone sync r2:cf-mediashare-media backup:cf-mediashare-media \
+  --backup-dir "backup:cf-mediashare-media-deleted/$(date -u +%Y%m%d)" \
+  --fast-list
+```
+
+The `--backup-dir` matters: plain `sync` deletes destination objects that disappeared from R2, which would faithfully replicate an accidental deletion into the backup. Keep deleted/overwritten objects for a retention window, then prune old backup generations according to your storage budget. R2 egress is free, but R2 list/read operation counts and destination storage/API operations still cost money or disk.
+
+Do **not** put expiry lifecycle rules or bucket locks on the primary media bucket as a substitute for backups. Lifecycle expiry would delete family media, and bucket locks prevent the app's intended delete flow. Lifecycle/lock rules can be appropriate on a separate backup bucket.
+
+Restore media by copying objects back to the **exact same keys** (`group-id/media-id/...`) that D1 rows reference. Back up the whole bucket, including derivatives; the app currently has no rebuild-derivatives repair command. Because D1 and R2 age independently, choose backup/restore points as close together as possible. A newer D1 can reference media missing from an older R2 copy; an older D1 can omit media present in a newer R2 copy (orphaned but harmless).
+
+### Retention and recovery expectations
+
+A pragmatic family-deployment baseline:
+
+- Nightly or weekly `rclone sync` of the whole media bucket with deleted-object retention for 30–90 days (or longer if storage is cheap).
+- Daily/weekly D1 SQL export retained for 30–90 days, plus reliance on Time Travel for fast recent mistakes.
+- A success ping to a dead-man monitor such as healthchecks.io after the backup job, so "backup silently stopped running" alerts someone.
+- A small restore drill at least quarterly: inspect a D1 export, copy one media object back, and confirm you know where credentials/config live.
+
+Honest RPO/RTO: with nightly external sync, expect to lose up to a day of new media/metadata in a disaster and to spend hours (not minutes) reconstructing D1/R2 consistently. Without external copies, Cloudflare durability still protects against infrastructure loss but accidental deletion/account compromise may be unrecoverable. Worker secrets are not exportable; keep rotation/recovery instructions in your password manager rather than backing up secret values in plaintext.
+
+## Operations: uptime monitoring
+
+Use an external HTTP monitor against the public health endpoint, not `/`:
+
+```text
+GET https://<your-worker-or-custom-domain>/api/health
+expect: HTTP 200 and the JSON text "service":"cf-mediashare"
+```
+
+A 1–5 minute interval is ample for a small family deployment. `/` is a poor monitor target because an unauthenticated Access redirect/login page does not distinguish a healthy Worker from a broken one.
+
+Low-cost options:
+
+- **Uptime Kuma** — free/open-source and simple if you already have an always-on NAS, home server, or VPS. Use an HTTP(s) or JSON/keyword monitor and your normal notification channel. Remember that monitoring from your own network can miss external DNS/network failures.
+- **A hosted uptime service's free tier** — UptimeRobot, Better Stack, or similar. Prefer this when you do not already run Uptime Kuma; external failure domains are useful even if the service is less customizable.
+- **Cloudflare Health Checks** — polished and integrated, but standalone checks are not available on the Free plan and they share Cloudflare as a failure domain. Use them as a complement if already paying for a plan that includes them, not as the only monitor.
+- **healthchecks.io** — excellent free dead-man monitoring for the backup job described above, but it is not a website uptime poller; do not use it as the `/api/health` monitor itself.
+
+If Access challenges `/api/health` in your deployment, keep the existing application rooted at the site and add a second self-hosted Access application scoped only to `<host>/api/health`. Give that narrow application either a **Service Auth** policy including one dedicated [service token](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/) (then configure the monitor or `pnpm smoke` with its client id/secret headers) or a **Bypass** policy including **Everyone** if public health is acceptable. Access gives the [more specific application path](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/app-paths/) precedence. Test both an unauthenticated `/api/health` request and a still-protected `/api/me` request after changing it. Never bypass all `/api/*`, and do not add the monitoring token to the site-wide application unless you intentionally want it to reach the whole API.
+
+## Operations: direct-upload credential requirements
+
+Direct browser→R2 upload requires **all three** pieces:
+
+- `R2_ACCESS_KEY_ID` (Worker secret)
+- `R2_SECRET_ACCESS_KEY` (Worker secret)
+- `CF_ACCOUNT_ID` (non-secret `vars` entry, normally written by `pnpm run setup`)
+
+`R2_BUCKET_NAME` is also used to construct the endpoint and must match the bound bucket; deploy validation already catches that mismatch. If any one of the first three is absent, presigning is impossible and `POST /api/uploads/presign` silently returns same-origin `/api/upload-proxy/...` targets instead. Nothing crashes, no data model changes, and the same group authorization is enforced — but the practical upload ceiling and reliability change substantially.
+
+In proxy mode:
+
+- Every byte of the original transits the Worker before being written to R2. The display/thumb derivatives also use the same path, though they are normally small.
+- Cloudflare's incoming request-body cap is enforced before application code and depends on the [plan for the hostname](https://developers.cloudflare.com/workers/platform/limits/#request-and-response-limits): currently 100 MB on Free/Pro, 200 MB on Business, and up to 5 GB only on Enterprise-configured zones. `workers.dev` is treated as a Free website, so expect the 100 MB ceiling there even on a Workers Paid account. Large videos can therefore fail with an edge `413` even though `MAX_UPLOAD_BYTES` is 5 GiB.
+- The upload is a single non-resumable PUT in v1. A network interruption means restarting the whole object; multipart/resumable upload is post-v1 scope.
+- The extra network hop makes throughput dependent on the browser→Worker and Worker→R2 path rather than the browser talking directly to R2's high-bandwidth S3 endpoint. There is no honest fixed slowdown number — but big videos are exactly the case the direct path exists for.
+
+With the secrets configured, the browser PUTs directly to `https://<account-id>.r2.cloudflarestorage.com/...` using a short-lived presigned URL. The Worker only allocates keys/signs and later verifies/finalizes metadata, so the app's documented 5 GiB single-PUT cap is the meaningful R2 limit rather than the lower inbound Worker request cap.
+
+Local development always uses proxy mode because miniflare exposes no real R2 S3 endpoint. For production family libraries with videos, configure the R2 token as described in §5 rather than treating proxy mode as an equivalent long-term configuration.
+
 ## Troubleshooting
 
 - **`wrangler.jsonc does not exist`** — run `pnpm run setup` for a deployment, or `pnpm run config:init` for local-only development.
@@ -258,7 +494,7 @@ printf '%s' "$TOKEN_ID"                                   | pnpm exec wrangler s
 printf '%s' "$TOKEN_VALUE" | shasum -a 256 | cut -d' ' -f1 | pnpm exec wrangler secret put R2_SECRET_ACCESS_KEY
 ```
 
-Finish with `pnpm run deploy` (ships the Access vars) and verify the authenticated browser flow. `/api/health` is public inside the Worker, but once Access protects the hostname, automated checks need an Access service token or an explicit bypass policy.
+Finish with `pnpm run deploy` (ships the Access vars), run `pnpm smoke` against the real URL, and verify the authenticated browser flow. `/api/health` is intentionally public inside the Worker; if your outer Access policy intercepts it, automated checks need an Access service token or a narrowly scoped health-path bypass.
 
 > Cloudflare's Deploy to Cloudflare button flow is currently **unsupported** for this repository: the supported configuration is generated locally so fresh clones cannot carry another deployment's identifiers. Use the wrangler flow above.
 

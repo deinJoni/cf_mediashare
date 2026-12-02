@@ -8,7 +8,7 @@
  * Phase 2 LOCKS the upload/serve contracts below. Additive changes only.
  *
  * Endpoint map (all under `/api`, all behind Cloudflare Access except /health):
- *   GET    /health                     → HealthResponse        (public liveness)
+ *   GET    /health                     → HealthResponse        (public liveness + deploy stamp)
  *   GET    /me                         → MeResponse            (F1, F2)
  *   POST   /uploads/presign            → PresignUploadResponse (F3)
  *   PUT    /upload-proxy/:groupId/:mediaId/:fileName            (F3 fallback —
@@ -56,10 +56,18 @@ export type ApiError = z.infer<typeof ApiErrorSchema>
 export const OkResponseSchema = z.object({ ok: z.literal(true) })
 export type OkResponse = z.infer<typeof OkResponseSchema>
 
-/** `GET /api/health` — liveness, used by CI and canary checks. */
+/**
+ * `GET /api/health` — liveness plus the deployment stamp, used by post-deploy
+ * smoke checks. Deliberately public inside the Worker: it exposes no member,
+ * group, media, or account data — only which build is serving.
+ */
 export const HealthResponseSchema = z.object({
   ok: z.literal(true),
   service: z.string(),
+  /** Semver-ish build stamp, for example `0.0.0+94b891a`; `dev` when uninjected. */
+  version: z.string().min(1),
+  /** Full git commit SHA when the deployment was stamped from a git checkout. */
+  commit: z.string().min(1),
 })
 export type HealthResponse = z.infer<typeof HealthResponseSchema>
 
