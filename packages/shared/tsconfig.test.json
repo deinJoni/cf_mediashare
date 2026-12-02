@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    // Tests run in node (vitest) and may use node builtins — unlike the
+    // isomorphic library code, which typechecks under workers-types only.
+    "types": ["node"]
+  },
+  "include": ["src"],
+  "exclude": []
+}

@@ -14,7 +14,7 @@
     "build": "turbo run build",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint && eslint scripts/setup",
-    "test": "node --test scripts/setup/*.test.mjs",
+    "test": "node --test scripts/setup/*.test.mjs && turbo run test",
     "format": "prettier --write \"**/*.{ts,tsx,js,jsx,json,md,css}\"",
     "format:check": "prettier --check \"**/*.{ts,tsx,js,jsx,json,md,css}\"",
     "config:init": "node scripts/setup/ensure-config.mjs",

@@ -6,5 +6,8 @@
     // shared Web APIs (streams, TextEncoder) without leaking DOM globals.
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src"]
+  "include": ["src"],
+  // Tests typecheck separately under tsconfig.test.json (node environment) —
+  // this config keeps the isomorphic no-node-globals guarantee for library code.
+  "exclude": ["src/**/*.test.ts"]
 }
