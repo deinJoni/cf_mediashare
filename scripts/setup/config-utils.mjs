@@ -141,7 +141,7 @@ export function parseJsonc(source, label = 'JSONC') {
     return JSON.parse(json)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    throw new Error(`Could not parse ${label}: ${message}`)
+    throw new Error(`Could not parse ${label}: ${message}`, { cause: error })
   }
 }
 
