@@ -67,8 +67,8 @@ importers:
         specifier: ^4.13.21
         version: 4.13.21
       jose:
-        specifier: ^5.9.6
-        version: 5.10.0
+        specifier: ^6.2.18
+        version: 6.2.18
     devDependencies:
       '@cloudflare/workers-types':
         specifier: ^4.20241218.0
@@ -1298,8 +1298,8 @@ packages:
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
 
-  jose@5.10.0:
-    resolution: {integrity: sha512-s+3Al/p9g32Iq+oqXxkW//7jk2Vig6FF1CFqzVXoTUXt2qz89YWbL+OwS17NFYEvxC35n0FKeGO2LGYSxeM2Gg==}
+  jose@6.2.18:
+    resolution: {integrity: sha512-doV4thUwgkrycJH4yLeqwTGIIZphHl+pk7CPReuMIhYhncmgzdko85MaCG4YQFTxqMFr1/oEH32tZuKKovcDEg==}
 
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
@@ -2642,7 +2642,7 @@ snapshots:
 
   isexe@2.0.0: {}
 
-  jose@5.10.0: {}
+  jose@6.2.18: {}
 
   js-tokens@4.0.0: {}
 
