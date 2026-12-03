@@ -4,7 +4,7 @@ Guidance for working in this repo. Product spec: `PRD.md`. Build plan & phases: 
 
 ## What this is
 
-Self-hosted, Cloudflare-native photo/video sharing for small trusted groups. OSS, clone-and-deploy into your own Cloudflare account. Currently a **working pre-release MVP**: the v1 feature scope is implemented in `main` (uploads up to 5 GiB, gallery/viewing, single + bulk download, captions, delete, metadata, and the admin UI for members/groups + optional Cloudflare Access allow-list sync), but no `v1.0.0` tag exists yet because correctness/security hardening and clean-clone provisioning are release gates. Multipart upload for >5 GiB files is post-v1 scope (Phase 7), not missing v1 functionality.
+Self-hosted, Cloudflare-native photo/video sharing for small trusted groups. OSS, clone-and-deploy into your own Cloudflare account. **`v1.0.0` released**: the v1 feature scope is implemented in `main` (uploads up to 5 GiB, gallery/viewing, single + bulk download, captions, delete, metadata, the admin UI for members/groups + optional Cloudflare Access allow-list sync, and the opt-in read-only MCP endpoint) and the correctness/security + clean-clone provisioning release gates are closed. Multipart upload for >5 GiB files is post-v1 scope (Phase 7), not missing v1 functionality.
 
 ## Non-obvious conventions
 

@@ -6,12 +6,12 @@ How this project is built: monorepo layout, tooling, working principles, current
 
 ## Current status (December 2026)
 
-- **Implementation state:** working pre-release MVP. Phases 0–5 and most of Phase 6 have landed in `main`, but landing a phase is not the same as declaring the repo release-ready; the remaining provisioning validation/hardening is called out below.
-- **Release state:** no `v1.0.0` tag yet. Correctness/security hardening and clean-clone provisioning validation are deliberate release gates; see `RELEASING.md`.
+- **Implementation state:** Phases 0–6 have landed in `main`, including the correctness/security hardening, the optional read-only MCP endpoint, deployment versioning/smoke tooling, and fresh-clone provisioning validation with the operator-overlay sync pattern.
+- **Release state:** `v1.0.0` released — the hardening and clean-clone provisioning gates in `RELEASING.md` are closed.
 - **v1 upload scope:** single-PUT photo/video uploads up to the enforced 5 GiB cap. Multipart upload for larger files is **deferred out of v1** and listed as a post-v1 candidate in Phase 7.
 - **Optional scope:** everything in Phase 7 is optional/post-v1. None of it is required for the core product or for closing v1.
 
-Checkbox semantics below: `[x]` means the code/docs landed in `main`; it is not a guarantee that no hardening issues remain. Open bug/hardening issues are tracked separately and gate the first release tag.
+Checkbox semantics below: `[x]` means the code/docs landed in `main`; it is not a guarantee that no bugs remain. Open issues are tracked separately on the issue tracker.
 
 ## Tooling
 
@@ -98,7 +98,7 @@ Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional/pos
 - [x] `POST /media` → insert media row after upload
 - [x] Web upload component: client-side `thumb` + `display` + video poster generation
 - [x] Direct PUT to R2 from the browser when credentials are configured
-- [x] `GET /media/:id/:size` serve endpoint: JWT + group filter + R2 stream with range support
+- [x] `GET /media/:id/:tier` serve endpoint: JWT + group filter + R2 stream with range support
 - [x] Web: render the uploaded image via the serve URL
 
 **Accept:** a photo uploads directly to R2 (bytes do not proxy through the Worker) and renders back through the serve endpoint; cross-group access returns 403.
@@ -148,12 +148,12 @@ Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional/pos
 
 - [x] `README` + `DEPLOY.md` (clone → provision → configure Access → deploy)
 - [x] Scripted, idempotent provisioning (R2 + D1 + CORS + migrations)
-- [ ] Fresh-clone config validation and a supported operator-overlay pattern for personalized identifiers (release hardening)
+- [x] Fresh-clone config validation and a supported operator-overlay pattern for personalized identifiers (release hardening)
 - [x] Sensible defaults (derivative size tiers and file-type allowlists are fixed shared constants; the upload byte ceiling is a validated var)
 - [x] Admin UI for invites + group assignment (members/groups CRUD + membership matrix; optional Cloudflare Access allow-list sync)
 - [x] `LICENSE` (MIT) + `CONTRIBUTING.md`
 
-**Accept:** a fresh Cloudflare account goes from clone to working deployment by following `DEPLOY.md` alone. The placeholder scrub in `wrangler.jsonc` restores the basic fresh-clone path, but robust validation/overlay hardening is still open and therefore remains a `v1.0.0` release gate.
+**Accept:** a fresh Cloudflare account goes from clone to working deployment by following `DEPLOY.md` alone. The committed `wrangler.template.jsonc` is CI-enforced depersonalized; `pnpm run setup` refuses foreign-account identifiers; `pnpm validate:config` verifies the overlay statically and remotely before any deploy; and `pnpm config:sync` repairs overlay drift after upstream `git pull`s.
 
 ### Phase 7 — Post-v1 optional layers · M3
 
@@ -170,4 +170,4 @@ Milestone tags: **M1** = personal MVP, **M2** = OSS-ready, **M3** = optional/pos
 
 ## Mapping to issues
 
-Each phase is an epic; each checkbox is an issue sized for a single focused session. After Phase 1 locks the `packages/shared` contracts, the web and worker tasks within Phases 2–5 can proceed in parallel. Keep PRs phase-scoped so main stays demoable.
+Each phase is an epic; each checkbox is an issue sized for a single focused session. After Phase 2 locks the `packages/shared` contracts, the web and worker tasks within Phases 2–5 can proceed in parallel. Keep PRs phase-scoped so main stays demoable.

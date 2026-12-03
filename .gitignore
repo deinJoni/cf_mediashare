@@ -43,5 +43,5 @@ scripts/setup/seed.sql
 # Local backup/export artifacts — D1 dumps contain member emails and captions
 backups/
 
-# Generated local deployment overlay — contains account-specific ids
-/wrangler.jsonc
+# Generated local deployment overlay (+ sync backups) — contains account-specific ids
+/wrangler.jsonc*

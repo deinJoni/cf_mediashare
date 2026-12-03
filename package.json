@@ -1,6 +1,6 @@
 {
   "name": "cf-mediashare",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Self-hosted, Cloudflare-native photo & video sharing for small trusted groups.",
   "license": "MIT",
@@ -20,12 +20,13 @@
     "config:init": "node scripts/setup/ensure-config.mjs",
     "check:config-template": "node scripts/setup/ensure-config.mjs --check-only",
     "validate:config": "node scripts/setup/validate-config.mjs",
+    "config:sync": "node scripts/setup/sync-config.mjs",
     "setup": "node scripts/setup/setup.mjs",
     "deploy": "node scripts/setup/validate-config.mjs && pnpm build && node scripts/setup/wrangler-with-version.mjs deploy --config wrangler.jsonc",
     "deploy:bootstrap": "node scripts/setup/validate-config.mjs --allow-incomplete-access && pnpm build && node scripts/setup/wrangler-with-version.mjs deploy --config wrangler.jsonc",
-    "migrate:local": "node scripts/setup/ensure-config.mjs && wrangler d1 migrations apply cf-mediashare-db --local --config wrangler.jsonc",
-    "seed:local": "node scripts/setup/ensure-config.mjs && wrangler d1 execute cf-mediashare-db --local --file scripts/setup/seed.example.sql --config wrangler.jsonc",
-    "migrate:remote": "wrangler d1 migrations apply cf-mediashare-db --remote --config wrangler.jsonc",
+    "migrate:local": "node scripts/setup/ensure-config.mjs && wrangler d1 migrations apply DB --local --config wrangler.jsonc",
+    "seed:local": "node scripts/setup/ensure-config.mjs && wrangler d1 execute DB --local --file scripts/setup/seed.example.sql --config wrangler.jsonc",
+    "migrate:remote": "wrangler d1 migrations apply DB --remote --config wrangler.jsonc",
     "smoke": "node scripts/deploy-smoke.mjs"
   },
   "devDependencies": {

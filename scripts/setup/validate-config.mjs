@@ -17,15 +17,24 @@ import {
   isBlank,
   localConfigPath,
   normalizeTeamDomain,
+  overlayDriftProblems,
   r2BucketListIncludes,
   readConfig,
+  templateConfigPath,
   validateStaticConfig,
   wrangler,
 } from './config-utils.mjs'
 
-const allowIncompleteAccess = process.argv.includes('--allow-incomplete-access')
-const offline = process.argv.includes('--offline')
-const showHelp = process.argv.includes('--help') || process.argv.includes('-h')
+const argv = process.argv.slice(2)
+const allowIncompleteAccess = argv.includes('--allow-incomplete-access')
+const offline = argv.includes('--offline')
+const showHelp = argv.includes('--help') || argv.includes('-h')
+const knownArgs = ['--allow-incomplete-access', '--offline', '--help', '-h']
+const unknownArgs = argv.filter((arg) => !knownArgs.includes(arg))
+if (!showHelp && unknownArgs.length > 0) {
+  process.stderr.write(`Unknown argument(s): ${unknownArgs.join(', ')} — try --help\n`)
+  process.exit(2)
+}
 
 if (showHelp) {
   process.stdout.write(
@@ -158,6 +167,36 @@ function validateD1(values, errors, warnings) {
     errors.push(
       `D1 database "${values.databaseName}" exists with id ${databaseIdOf(byName)}, but wrangler.jsonc uses ${values.databaseId}.`,
     )
+  }
+}
+
+/**
+ * Best-effort unapplied-migrations check. Deploying code written for a newer
+ * schema against an unmigrated database breaks the app at runtime; the
+ * documented order is migrate → deploy. Error only when the check succeeds
+ * and definitively finds unapplied files — permission/parse failures degrade
+ * to warnings like the other remote checks.
+ */
+function validateMigrations(values, errors, warnings) {
+  const res = wrangler(['d1', 'migrations', 'list', values.databaseName, '--remote'], {
+    configPath: null,
+  })
+  if (!res.ok) {
+    warnings.push(
+      `Could not check for unapplied D1 migrations (${firstLine(res.stderr || res.stdout)}).`,
+    )
+    return
+  }
+  const output = `${res.stdout}\n${res.stderr}`
+  if (/no migrations to apply/i.test(output)) return
+  const unapplied = [...output.matchAll(/\b\d{4}_[A-Za-z0-9_-]+\.sql\b/g)].map((m) => m[0])
+  if (unapplied.length > 0) {
+    errors.push(
+      `D1 database "${values.databaseName}" has unapplied migrations: ${[...new Set(unapplied)].join(', ')}. ` +
+        'The documented order is migrate → deploy: run `pnpm migrate:remote` first.',
+    )
+  } else {
+    warnings.push('Could not parse the unapplied-migrations check output; migration state unknown.')
   }
 }
 
@@ -322,11 +361,39 @@ const staticCheck = validateStaticConfig(config, {
 const errors = [...staticCheck.errors]
 const warnings = [...staticCheck.warnings]
 
+// Local environment hazard, checked even in --offline mode: wrangler honors
+// the deprecated CF_ACCOUNT_ID env var as a hidden account-selection input
+// that can steer deploys independently of this validation.
+if (process.env.CF_ACCOUNT_ID) {
+  errors.push(
+    'The deprecated CF_ACCOUNT_ID environment variable is set. Wrangler still honors it as a hidden account-selection input, ' +
+      'which can steer deploys independently of validation. Unset it and export CLOUDFLARE_ACCOUNT_ID instead.',
+  )
+}
+
+// Overlay/template drift: the gitignored overlay is created once, but the
+// template keeps evolving upstream. Missing crons, routes, or vars are not
+// fatal, yet they silently disable operational behavior — warn loudly and
+// point at the repair command.
+try {
+  const { config: templateConfig } = readConfig(templateConfigPath)
+  const drift = overlayDriftProblems(templateConfig, config)
+  if (drift.length > 0) {
+    warnings.push(
+      'wrangler.jsonc has drifted from the current template (run `pnpm config:sync` to repair):',
+      ...drift.map((problem) => `  ${problem}`),
+    )
+  }
+} catch {
+  warnings.push('Could not compare wrangler.jsonc against the template; drift check skipped.')
+}
+
 if (errors.length === 0 && !offline) {
   validateAccount(staticCheck.values, errors, warnings)
   if (errors.length === 0) {
     validateD1(staticCheck.values, errors, warnings)
     validateR2(staticCheck.values, errors, warnings)
+    validateMigrations(staticCheck.values, errors, warnings)
     await validateAccess(staticCheck.values, errors, warnings)
   }
 }

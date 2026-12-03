@@ -17,6 +17,20 @@ The repository intentionally does **not** contain a ready-to-deploy `wrangler.js
 - Never put those values in **`wrangler.template.jsonc`**; CI checks that it stays depersonalized.
 - Secrets still do not belong in either file — use `wrangler secret put` for production and `.dev.vars` locally.
 
+Because the overlay is gitignored, `git pull` updates the template but never your overlay. When upstream adds routes, cron triggers, or vars, `pnpm validate:config` warns that the overlay has drifted. Repair it with:
+
+```bash
+pnpm config:sync           # or --dry-run to preview
+```
+
+Sync rebuilds `wrangler.jsonc` from the current template — picking up every upstream structural change and comment — while carrying your deployment forward:
+
+- provisioning/identity values: database id and name, account id, bucket name, worker name, Access values;
+- all vars whose keys the template still knows (including your tuned `MAX_UPLOAD_BYTES`, `MCP_ENABLED`, …);
+- documented structural customizations: a custom reconcile cadence in `triggers.crons`, an uncommented `limits.cpu_ms`, and custom-domain routing (`routes`/`route`/`workers_dev`).
+
+A timestamped backup (`wrangler.jsonc.backup-*`, also gitignored) is written first. Overlay vars or top-level keys the template does not know are dropped and **listed in the output**; they are almost always dead config from an older template generation, but re-apply deliberate fork customizations from the backup afterwards.
+
 ## 1. Provision resources
 
 ```bash
@@ -25,7 +39,7 @@ pnpm exec wrangler login   # skip when CLOUDFLARE_API_TOKEN is already exported
 pnpm run setup
 ```
 
-This creates the R2 bucket and D1 database, applies the bucket CORS rules needed for direct browser→R2 uploads, writes the fresh D1 `database_id` and your `CF_ACCOUNT_ID` into the generated `wrangler.jsonc`, and runs migrations. It is idempotent — re-run it safely. Setup does **not** seed members or groups; seeding is a separate bootstrap step below.
+This creates the R2 bucket and D1 database, applies the bucket CORS rules needed for direct browser→R2 uploads, writes the fresh D1 `database_id` and your `CF_ACCOUNT_ID` into the generated `wrangler.jsonc`, and runs migrations. It is idempotent — re-run it safely: existing resources are skipped, and existing CORS rules are preserved unless you pass `--origin` explicitly (so a pinned origin is never silently widened back to `*` on a plain re-run). Setup does **not** seed members or groups; seeding is a separate bootstrap step below.
 
 Useful variations:
 
@@ -151,11 +165,12 @@ pnpm run deploy
 
 Before building or uploading, this validates that:
 
-- `wrangler.jsonc` exists and is internally consistent — including that no `DEV_STUB_*` local-dev auth bypass vars are present (see "Security model" below).
-- the D1 id/name and R2 bucket exist in the active Cloudflare account.
-- `CLOUDFLARE_ACCOUNT_ID` (when exported) matches `vars.CF_ACCOUNT_ID`.
+- `wrangler.jsonc` exists and is internally consistent — including that no `DEV_STUB_*` local-dev auth bypass vars are present (see "Security model" below), no real secrets (`CLOUDFLARE_API_TOKEN`, the R2 credential pair) sit in plaintext `vars`, and the `/api/*` worker-first routing invariant is intact.
+- the D1 id/name and R2 bucket exist in the active Cloudflare account, and the database has no unapplied migrations (the documented order is migrate → deploy).
+- `CLOUDFLARE_ACCOUNT_ID` (when exported) matches `vars.CF_ACCOUNT_ID`, the deprecated `CF_ACCOUNT_ID` environment variable is not steering wrangler invisibly, and no conflicting top-level `account_id` exists in the config.
 - Access team/AUD values are present and well-formed; optional `ACCESS_APP_ID`/`ACCESS_POLICY_ID` pins are valid UUIDs.
 - when `CLOUDFLARE_API_TOKEN` is exported with Access permissions, the Access team domain, AUD, app id, and policy id also match live Cloudflare state.
+- the overlay has not drifted from the template's operational structure (a warning repaired with `pnpm config:sync`).
 
 Foreign-looking or mismatched identifiers are errors. Permission/network limitations in optional remote checks are surfaced as warnings rather than silently ignored.
 
@@ -181,11 +196,20 @@ curl -X POST https://<worker-url>/api/admin/reconcile
 
 (Through Cloudflare Access, browser/session authentication or a service token is required just like any other API call.)
 
-The pass does three kinds of work:
+The pass does four kinds of work:
 
 1. expires pending upload sessions after 24 hours and queues any partial original/display/thumb objects for deletion;
-2. scans the R2 bucket for objects that have no `media`, `upload_sessions`, or `r2_purge_tasks` reference and queues those orphans;
-3. retries the durable purge queue and reports how many tasks were purged, failed, or remain queued.
+2. scans the R2 bucket for objects that have no `media`, `upload_sessions`, or `r2_purge_tasks` reference and queues those orphans — except the self-managed `_archive-plans/` prefix (see below), which is never treated as orphaned;
+3. reclaims expired archive-plan metadata objects (expiry is encoded in their keys);
+4. retries the durable purge queue and reports how many tasks were purged, failed, or remain queued.
+
+### Archive plans: snapshot-stable whole-group downloads
+
+Whole-group downloads are planned before they start: the Worker snapshots the ordered media-id list into a small immutable JSON object under `_archive-plans/` in the media bucket and hands out an opaque, creator-bound plan token. Operators should know the visible consequences:
+
+- Parts of one plan are a **stable snapshot** — concurrent uploads cannot shift part boundaries mid-download, and items deleted after planning are skipped in place rather than silently replaced.
+- Plans **expire after 24 hours**. A part URL from an expired plan answers `410 archive_plan_expired`; the member simply starts the download again to get a fresh plan. Expiry is enforced on read, so correctness never depends on cleanup timing.
+- Plan objects are tiny metadata and self-managed: the reconcile pass reclaims expired ones, and they are explicitly excluded from the orphan sweep so an in-progress multi-part download is never cut off early.
 
 Deletion is consistently **D1-authoritative with durable follow-up cleanup**. Media rows, pending-upload rows, and admin cascades are removed in D1 transactions that also copy their object keys into `r2_purge_tasks`; R2 deletion is then best-effort and retryable. This avoids dangling member-visible rows if R2 is unavailable, while failed cleanup remains observable in the reconcile report (`purgeTasksRemaining` / `purgeTasksFailed`) and in the task rows' `last_error` instead of silently accumulating forever.
 
@@ -194,7 +218,7 @@ Operational caveats:
 - Use a **dedicated R2 bucket** for this app. The orphan sweep intentionally deletes objects with no D1 reference; unrelated objects placed in the same bucket are treated as orphans.
 - The orphan sweep is a whole-bucket `list()` on every run, so its cost and runtime scale with object count. That tradeoff is appropriate for the small trusted-group deployments this project targets. If a bucket grows very large, reduce the cron cadence in your gitignored `wrangler.jsonc` rather than disabling reconciliation entirely.
 - Each run bounds its D1 work, so a large backlog may take several daily/manual passes to drain.
-- Existing deployments upgrading to this version must apply the additive D1 migration (`pnpm migrate:remote`) and copy the `triggers.crons` block from `wrangler.template.jsonc` into their existing gitignored `wrangler.jsonc`; setup only creates that overlay on first use and does not rewrite it in place.
+- Existing deployments upgrading to this version must apply the additive D1 migration (`pnpm migrate:remote`) and run `pnpm config:sync`, which rebuilds the gitignored `wrangler.jsonc` from the current template — picking up the `triggers.crons` block and any other upstream structure — while preserving deployment values. Setup only creates that overlay on first use and never rewrites it in place; sync is the supported repair/upgrade path.
 
 ### Optional: sync invites into Cloudflare Access automatically
 
@@ -506,7 +530,11 @@ Local development always uses proxy mode because miniflare exposes no real R2 S3
 - **full deploy says Access is incomplete** — either finish step 3, or use `pnpm run deploy:bootstrap` for the single initial deploy that establishes the Worker URL.
 - **deploy validation complains about `vars.DEV_STUB_*`** — the dev auth bypass must never be deployed. Remove it from `wrangler.jsonc`; it belongs only in the gitignored `.dev.vars` for local development.
 - **API answers 500 `dev_stub_in_production`** — the auth stub is active on an internet-facing deployment and the Worker is failing closed on purpose. Remove the `DEV_STUB_ACCESS`/`DEV_STUB_EMAIL` secret or var from the deployment and redeploy.
-- **upgrading a pre-overlay checkout** — preserve your existing `wrangler.jsonc`; it is exactly the file path now used for the gitignored local overlay. If git treats it as a modify/delete conflict while pulling, keep the file in the working tree and remove it from the index (`git rm --cached wrangler.jsonc`) after resolving. Verify the values, then use `node scripts/setup/validate-config.mjs --offline` for static validation.
+- **deploy validation rejects a secret in `vars`** — `CLOUDFLARE_API_TOKEN`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY` are secrets; wrangler vars are plaintext and visible in the dashboard/API. Remove the key from `wrangler.jsonc` and use `pnpm exec wrangler secret put <KEY>` instead.
+- **deploy validation reports unapplied migrations** — the database schema is behind the code. Follow the documented order: `pnpm migrate:remote`, then deploy.
+- **deploy validation rejects the deprecated `CF_ACCOUNT_ID` environment variable** — wrangler honors it as a hidden account-selection input that can steer deploys to the wrong account. Unset it and export `CLOUDFLARE_ACCOUNT_ID` instead.
+- **deploy validation warns that `wrangler.jsonc` has drifted from the template** — a `git pull` brought upstream template changes (routes, crons, vars) that your gitignored overlay predates. Run `pnpm config:sync` (preview with `--dry-run`); it preserves your deployment values and writes a timestamped backup first.
+- **upgrading a pre-overlay checkout** — preserve your existing `wrangler.jsonc`; it is exactly the file path now used for the gitignored local overlay. If git treats it as a modify/delete conflict while pulling, keep the file in the working tree and remove it from the index (`git rm --cached wrangler.jsonc`) after resolving. Verify the values, run `pnpm config:sync` to pick up any template structure added since, then use `node scripts/setup/validate-config.mjs --offline` for static validation.
 
 ## Appendix: fully scripted deploys (CI or AI agents)
 

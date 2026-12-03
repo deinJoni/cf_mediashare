@@ -32,11 +32,49 @@ import {
   writeConfig,
 } from './config-utils.mjs'
 
-const withLocal = process.argv.includes('--local')
-const originFlag = process.argv.indexOf('--origin')
-const corsOrigin = originFlag !== -1 ? process.argv[originFlag + 1] : '*'
+const argv = process.argv.slice(2)
+const withLocal = argv.includes('--local')
+const originFlag = argv.indexOf('--origin')
+const knownFlags = ['--local', '--origin']
+{
+  const unknown = argv.filter(
+    (arg, index) =>
+      arg.startsWith('-') &&
+      !knownFlags.includes(arg) &&
+      !(originFlag !== -1 && index === originFlag + 1),
+  )
+  // the --origin value is positional relative to its flag, so it is not itself a flag
+  if (unknown.length > 0) {
+    die(
+      `Unknown argument(s): ${unknown.join(', ')}.`,
+      'Usage: pnpm run setup [--local] [--origin https://photos.example.com]',
+    )
+  }
+}
+const corsOrigin = originFlag !== -1 ? argv[originFlag + 1] : null
 if (originFlag !== -1 && (!corsOrigin || corsOrigin.startsWith('--'))) {
   die('Pass an origin value after --origin, for example `--origin https://photos.example.com`.')
+}
+if (corsOrigin !== null && corsOrigin !== '*') {
+  let parsed
+  try {
+    parsed = new URL(corsOrigin)
+  } catch {
+    die(`--origin must be a valid http(s) origin or "*"; got "${corsOrigin}".`)
+  }
+  if (
+    !['https:', 'http:'].includes(parsed.protocol) ||
+    parsed.pathname !== '/' ||
+    parsed.search ||
+    parsed.hash ||
+    parsed.username ||
+    parsed.password
+  ) {
+    die(
+      `--origin must be a bare http(s) origin without path, query, or credentials; got "${corsOrigin}".`,
+      'Example: --origin https://photos.example.com',
+    )
+  }
 }
 
 function log(msg) {
@@ -59,6 +97,12 @@ function whoami() {
 }
 
 function requireAccountId() {
+  if (process.env.CF_ACCOUNT_ID) {
+    die(
+      'The deprecated CF_ACCOUNT_ID environment variable is set. Wrangler still honors it as a hidden account-selection input, which can steer provisioning independently of setup validation.',
+      'Unset it and export CLOUDFLARE_ACCOUNT_ID instead, then re-run `pnpm run setup`.',
+    )
+  }
   const rawEnvAccountId = process.env.CLOUDFLARE_ACCOUNT_ID
   if (rawEnvAccountId && !/^[0-9a-f]{32}$/i.test(rawEnvAccountId)) {
     die(
@@ -150,13 +194,38 @@ function ensureBucket(bucketName) {
 // answer CORS preflights. This is not a data-exposure surface: the bucket stays
 // private and only signed URLs grant access — CORS merely lets the browser send
 // the PUT. Pass --origin to pin it to your app origin instead of "*".
+function existingCorsRules(bucketName) {
+  const res = wrangler(['r2', 'bucket', 'cors', 'list', bucketName], { configPath: null })
+  if (!res.ok) return null
+  return res.stdout.includes('allowed_origins') ? res.stdout : ''
+}
+
 function setBucketCors(bucketName) {
-  log(`Setting CORS rules on "${bucketName}" (origin: ${corsOrigin})`)
+  if (corsOrigin === null) {
+    // No explicit --origin: never clobber existing rules — an operator who
+    // pinned an origin earlier must not have it silently widened back to "*".
+    const existing = existingCorsRules(bucketName)
+    if (existing === null) {
+      process.stdout.write(
+        '  ⚠ could not read existing CORS rules; leaving them untouched. ' +
+          'Pass --origin explicitly to set them.\n',
+      )
+      return
+    }
+    if (existing !== '') {
+      process.stdout.write(
+        '  CORS rules already exist — preserving them (pass --origin explicitly to overwrite)\n',
+      )
+      return
+    }
+  }
+  const origin = corsOrigin ?? '*'
+  log(`Setting CORS rules on "${bucketName}" (origin: ${origin})`)
   const rules = {
     rules: [
       {
         allowed: {
-          origins: [corsOrigin],
+          origins: [origin],
           methods: ['GET', 'PUT', 'HEAD'],
           headers: ['*'],
         },
@@ -175,7 +244,9 @@ function setBucketCors(bucketName) {
     if (!res.ok) {
       // Non-fatal: uploads still work via the Worker proxy fallback without CORS.
       process.stdout.write(
-        `  ⚠ could not set CORS (${res.stderr.trim().split('\n')[0]}) — set it later:\n` +
+        `  ⚠ could not set CORS (${res.stderr.trim().split('\n')[0]}). Uploads still work through the Worker ` +
+          'proxy fallback for now, but once R2 upload secrets are configured the browser PUTs directly to R2 ' +
+          'and missing CORS becomes an upload outage. Set the rules before configuring those secrets:\n' +
           `    pnpm exec wrangler r2 bucket cors set ${bucketName} --file <rules.json>\n`,
       )
       return

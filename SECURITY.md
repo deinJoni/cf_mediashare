@@ -44,4 +44,4 @@ Operator responsibility (not an upstream vulnerability by itself):
 
 ## Secret and identifier hygiene
 
-Secrets must only be configured through `wrangler secret put` or local gitignored env files. The public `wrangler.jsonc` template must not contain real secrets. Operational identifiers such as account/database/Access ids are not secrets, but they are deployment-specific and should stay in the operator's local working copy or private fork rather than being committed upstream.
+Secrets must only be configured through `wrangler secret put` or local gitignored env files. The committed `wrangler.template.jsonc` must not contain real secrets. Operational identifiers such as account/database/Access ids are not secrets, but they are deployment-specific and should stay in the operator's local working copy or private fork rather than being committed upstream.

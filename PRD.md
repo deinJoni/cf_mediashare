@@ -1,6 +1,6 @@
 # PRD — cf-mediashare: Self-Hosted Photo & Video Sharing (OSS, Cloudflare-native)
 
-_Project: `cf-mediashare`. Status: living product spec — v1 scope is implemented as a working pre-release MVP, not yet tagged as `v1.0.0`. Target platform: Cloudflare. Last updated: December 2026._
+_Project: `cf-mediashare`. Status: living product spec — v1 scope is implemented and released as `v1.0.0`. Target platform: Cloudflare. Last updated: December 2026._
 
 ---
 
@@ -14,8 +14,8 @@ This is **not** a hosted SaaS. There is no multi-tenant operator; every user is 
 
 ### Current status and scope semantics
 
-- **v1 feature scope:** F1–F8 below, with single-PUT photo/video uploads up to the enforced 5 GiB limit and the in-app admin screen.
-- **Current implementation:** working pre-release MVP. The core features are in `main`, but `v1.0.0` is not tagged until the correctness/security hardening and clean-clone provisioning release gates are complete (see `RELEASING.md`).
+- **v1 feature scope:** F1–F8 below, with single-PUT photo/video uploads up to the enforced 5 GiB limit and the in-app admin screen, plus the optional read-only MCP endpoint for agent access (disabled by default; see §5).
+- **Current implementation:** released as `v1.0.0` — the correctness/security hardening and clean-clone provisioning release gates are closed (see `RELEASING.md`).
 - **Deferred / post-v1:** multipart upload for files over 5 GiB, presence/live sync, revocable outside-group share links, search, and Cloudflare Images/Stream adapters. These are optional enhancements, not required for v1.
 
 ## 2. Goals & Non-Goals
@@ -48,7 +48,7 @@ A deployer needs only a **Cloudflare account**. The deployment is one Worker wit
 
 1. Clone the repo.
 2. Run `pnpm run setup` to create the **R2 bucket** and **D1 database**, apply bucket CORS rules, write the fresh database/account ids into the local `wrangler.jsonc`, and run D1 migrations. Setup does **not** seed members.
-3. Run an initial `pnpm run deploy` so the Worker exists and its `<name>.<subdomain>.workers.dev` URL is known.
+3. Run an initial `pnpm run deploy:bootstrap` (the pre-Access deploy) so the Worker exists and its `<name>.<subdomain>.workers.dev` URL is known.
 4. Configure **Cloudflare Access** in front of that Worker URL: add the app, choose a login method (email one-time-PIN needs no external key; Google/GitHub login needs the deployer's own OAuth app), and add the allowed member emails.
 5. Seed the first admin/group rows manually, then manage members and groups in the in-app Admin screen.
 6. Optionally create R2 API credentials for direct-to-R2 uploads and a Cloudflare API token for Access allow-list sync.
@@ -114,6 +114,12 @@ A deployer needs only a **Cloudflare account**. The deployment is one Worker wit
 
 - Per item: group, uploader, kind, dimensions/duration, caption, original file name, content type, byte size, created date.
 
+### F9. Optional read-only MCP endpoint (agent access)
+
+- Operators may opt in to an MCP endpoint (`/mcp`, `MCP_ENABLED=true`) so agent clients can browse group libraries and read bounded thumb/display derivatives through the same membership authorization as the web app.
+- Read-only by design: no upload, mutation, or admin surface is exposed; originals are never streamed through MCP resource reads.
+- Disabled by default and protected by the same Access gate as `/api/*`; operators enable it deliberately (see `DEPLOY.md`).
+
 ## 6. Architecture & Stack
 
 | Concern                  | Cloudflare service            | Role                                                                       |
@@ -159,10 +165,10 @@ Because all media is served through the Worker and the Worker sits behind Access
 
 ## 7. Configuration & Secrets
 
-The public repo is a template. Committed `wrangler.jsonc` contains bindings, non-secret defaults, and placeholders/empty deployment-specific values only.
+The public repo is a template. The committed `wrangler.template.jsonc` contains bindings, non-secret defaults, and placeholder/empty deployment-specific values only; the real `wrangler.jsonc` is generated per-operator, gitignored, and never committed.
 
 - `wrangler` bindings: R2 bucket, D1 database, static assets.
-- Vars: Access team/AUD, Cloudflare account id, bucket name, size limits, allowed file types. These values are not secret, but live instances are deployment-specific and should remain local to the operator's working copy or private fork.
+- Vars: Access team/AUD (+ optional app/policy pins), Cloudflare account id, bucket name, upload size ceiling, and the MCP opt-in/cap toggles. File-type allowlists and derivative size tiers are fixed shared constants, not deployment vars. These values are not secret, but live instances are deployment-specific and should remain local to the operator's working copy or private fork.
 - Secrets: R2 upload-signing credentials and the optional Cloudflare API token go through `wrangler secret put` / `.dev.vars`; they are never committed.
 - Access: application + policy (allowed emails) configured in the Cloudflare dashboard or via API; the Worker validates the Access JWT against the account's public keys.
 - D1 migrations are applied by `pnpm run setup` (or the explicit migration commands); member/group seeding is a separate manual bootstrap step.
@@ -200,8 +206,8 @@ Workers can stay free (100k req/day) if the free CPU/request limits fit the depl
 
 ## 10. Milestones
 
-- **M1 — Personal MVP (all-Cloudflare).** F1–F8 working for the author's own deployment. Implemented in pre-release form.
-- **M2 — OSS-ready.** Clean README + DEPLOY guide, scripted provisioning, sensible defaults, admin UI for invites/groups, MIT LICENSE + CONTRIBUTING. Implemented in pre-release form; clean-clone provisioning hardening remains a release gate.
+- **M1 — Personal MVP (all-Cloudflare).** F1–F8 working for the author's own deployment. Implemented and released in `v1.0.0`.
+- **M2 — OSS-ready.** Clean README + DEPLOY guide, scripted provisioning, sensible defaults, admin UI for invites/groups, MIT LICENSE + CONTRIBUTING. Implemented and released in `v1.0.0`, including fresh-clone provisioning validation and the operator-overlay sync pattern.
 - **M3 — Post-v1 optional layers.** Multipart upload for >5 GiB files, presence/live sync, revocable outside-group share links, search, Cloudflare Images/Stream adapters.
 
 ## 11. Open Questions / Future

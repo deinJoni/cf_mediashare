@@ -2,7 +2,7 @@
 
 Self-hosted, **Cloudflare-native** photo & video sharing for small, trusted groups. Clone it, deploy it into **your own** Cloudflare account, invite your people. No central service, no shared backend.
 
-> Status: **working pre-release MVP.** The core v1 feature scope is implemented: upload photos and videos up to 5 GiB, browse, view, download (single files, selections, whole-group ZIPs), caption, delete, and administer members/groups in-app. The first `v1.0.0` tag is deliberately **not** cut yet — correctness/security hardening and clean-clone provisioning are still release gates. Multipart upload for files over 5 GiB is post-v1 scope, not part of the current MVP. See [`DEVELOPMENT.md`](./DEVELOPMENT.md) for status semantics and [`RELEASING.md`](./RELEASING.md) for the release gate.
+> Status: **`v1.0.0` released.** The v1 feature scope is implemented and the release gates (correctness/security hardening, clean-clone provisioning validation) are closed: upload photos and videos up to 5 GiB, browse, view, download (single files, selections, whole-group ZIPs), caption, delete, and administer members/groups in-app. Multipart upload for files over 5 GiB is post-v1 scope. See [`DEVELOPMENT.md`](./DEVELOPMENT.md) for status semantics and [`RELEASING.md`](./RELEASING.md) for release governance.
 
 ## What you get
 
@@ -131,10 +131,15 @@ Unsupported. The repository deliberately commits only `wrangler.template.jsonc` 
 | `pnpm lint`                              | Lint all packages                                    |
 | `pnpm format`                            | Prettier write                                       |
 | `pnpm config:init`                       | Create the gitignored local `wrangler.jsonc` overlay |
+| `pnpm config:sync`                       | Repair overlay drift after upstream `git pull`s      |
+| `pnpm validate:config`                   | Static + remote pre-deploy config validation         |
 | `pnpm run setup`                         | Provision R2 + CORS + D1 + migrations (no seed)      |
 | `pnpm migrate:local` / `pnpm seed:local` | Local D1 schema / example data                       |
+| `pnpm migrate:remote`                    | Apply D1 migrations to the remote database           |
+| `pnpm test`                              | Script unit tests + workspace test suites            |
 | `pnpm run deploy:bootstrap`              | First validated deploy before Access is configured   |
 | `pnpm run deploy`                        | Fully validated build + `wrangler deploy`            |
+| `pnpm smoke`                             | Post-deploy `/api/health` smoke check                |
 
 ## License
 
