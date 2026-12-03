@@ -13,6 +13,9 @@ import type { CreateMediaRequest, PresignUploadResponse } from '@cf-mediashare/s
 import { describe, expect, it, vi } from 'vitest'
 import worker from '../src/index.js'
 import type { Env as WorkerEnv } from '../src/env.js'
+import { ArchiveInfoResponseSchema, groupArchiveInfoUrl } from '@cf-mediashare/shared'
+import { archivePlanKey } from '../src/lib/archive-plans.js'
+import { apiFetch } from './helpers.js'
 import { enqueuePurgeTasks } from '../src/lib/db.js'
 import { mediaKeys } from '../src/lib/keys.js'
 import { processPurgeTasks } from '../src/lib/reconcile.js'
@@ -202,6 +205,36 @@ describe('scheduled reconciliation and orphan sweeping', () => {
     expect(await objectExists(live.keys.original)).toBe(true)
     expect(await objectExists(live.keys.display)).toBe(true)
     expect(await objectExists(live.keys.thumb)).toBe(true)
+  })
+
+  it('preserves active archive plans during orphan sweeping and sweeps only expired ones', async () => {
+    await seedMedia()
+    const infoResponse = await apiFetch(groupArchiveInfoUrl(GROUPS.alpha.id), {
+      email: USERS.alice.email,
+    })
+    expect(infoResponse.status).toBe(200)
+    const info = ArchiveInfoResponseSchema.parse(await infoResponse.json())
+    const activeKey = archivePlanKey(info.planId)
+    expect(await objectExists(activeKey)).toBe(true)
+
+    // Expired plans are bucket residue the sweep should reclaim; malformed keys
+    // under the self-managed prefix are left alone conservatively.
+    const expiredKey = `_archive-plans/${String(Date.now() - 60_000).padStart(16, '0')}-${crypto.randomUUID()}.json`
+    const malformedKey = `_archive-plans/not-a-plan-key`
+    await env.MEDIA_BUCKET.put(expiredKey, encode('{}'))
+    await env.MEDIA_BUCKET.put(malformedKey, encode('{}'))
+
+    const ctx = createExecutionContext()
+    const scheduled = worker.scheduled
+    expect(scheduled).toBeTypeOf('function')
+    if (scheduled) {
+      await scheduled(createScheduledController(), env as unknown as WorkerEnv, ctx)
+    }
+    await waitOnExecutionContext(ctx)
+
+    expect(await objectExists(activeKey)).toBe(true)
+    expect(await objectExists(expiredKey)).toBe(false)
+    expect(await objectExists(malformedKey)).toBe(true)
   })
 
   it('records failed purge attempts with their error and retries them to completion', async () => {

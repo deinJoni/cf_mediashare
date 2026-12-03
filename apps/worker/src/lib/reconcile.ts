@@ -19,6 +19,7 @@ import {
   markPurgeTasksFailed,
   reapUploadSession,
 } from './db.js'
+import { ARCHIVE_PLAN_PREFIX, cleanupExpiredArchivePlans } from './archive-plans.js'
 import { deleteR2Objects } from './r2.js'
 
 /**
@@ -132,6 +133,11 @@ interface OrphanScanResult {
  * is inserted before its upload URLs can be used, so once bytes exist there is
  * no legitimate path that can create their backing row afterwards.
  *
+ * The `_archive-plans/` prefix is excluded: those objects are self-managing
+ * download snapshots whose expiry is encoded in their keys. Purging them here
+ * would kill in-progress multi-part downloads long before their documented
+ * TTL; expired ones are reclaimed by cleanupExpiredArchivePlans instead.
+ *
  * Cost caveat: this is O(number of R2 objects) on every run. That is deliberate
  * for this project's small trusted-group deployments, where correctness and
  * operation without a second datastore matter more than scan cost. Very large
@@ -147,6 +153,7 @@ async function scanOrphanedObjects(db: D1Database, bucket: R2Bucket): Promise<Or
     const page = await bucket.list({ limit: 1000, ...(cursor ? { cursor } : {}) })
     scanned += page.objects.length
     for (const object of page.objects) {
+      if (object.key.startsWith(ARCHIVE_PLAN_PREFIX)) continue
       if (!referenced.has(object.key)) candidates.push(object.key)
     }
     if (!page.truncated) break
@@ -178,6 +185,16 @@ export async function reconcileStorage(
   }
 
   const orphanScan = await scanOrphanedObjects(env.DB, env.MEDIA_BUCKET)
+
+  // Reclaim expired archive plans. Best-effort: a failure here must never
+  // block the durability-critical purge-queue processing below, and expiry is
+  // enforced again when a plan is read.
+  try {
+    await cleanupExpiredArchivePlans(env.MEDIA_BUCKET, now)
+  } catch (err) {
+    console.error('Expired archive-plan cleanup failed; retrying next reconcile run', err)
+  }
+
   const purge = await processPurgeTasks(env.DB, env.MEDIA_BUCKET)
 
   return {
