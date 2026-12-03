@@ -34,11 +34,11 @@ A release is not just a tag: the GitHub Release notes should call out migrations
 
 ## Gate for `v1.0.0`
 
-The first stable tag is intentionally not cut yet. Before `v1.0.0`:
+`v1.0.0` was the first stable tag. These were the gates it had to close, and the same bar applies when judging whether a future major version is release-ready:
 
 1. correctness/security hardening issues are fixed or explicitly deferred with documented rationale;
 2. a fresh clone can follow `DEPLOY.md` to provision and deploy without inheriting another deployment's identifiers;
-3. v1 upload-size scope is explicit (current decision: single-PUT files up to 5 GiB; the multipart feature itself is post-v1 — see `DEVELOPMENT.md`);
+3. v1 upload-size scope is explicit (decision: single-PUT files up to 5 GiB; the multipart feature itself is post-v1 — see `DEVELOPMENT.md`);
 4. `pnpm typecheck`, `pnpm lint`, and `pnpm build` are green on `main`;
 5. the deployment smoke path is documented/verified (`/api/health` plus the relevant manual upload/serve path);
 6. README, PRD, DEVELOPMENT, DEPLOY, and operator/security docs agree about architecture and status.
@@ -47,7 +47,7 @@ Optional Phase 7 features are not v1 blockers.
 
 ## Cutting a release
 
-Releases are cut from `main` after CI is green:
+Releases are cut from `main` after CI is green. First land a release-prep PR that sets the root `package.json` `version` field to the release number — the deployment stamp (`/api/health`, smoke checks) reads it, so the tagged commit should already carry it:
 
 ```bash
 git checkout main
@@ -67,5 +67,5 @@ For a hotfix, branch from the affected tagged commit or current `main` as approp
 
 - Private vulnerability reporting is enabled; see `SECURITY.md`.
 - Delete-branch-on-merge is enabled; stale merged branches should be removed rather than kept as references.
-- Operational identifiers and secrets must not be committed to the public template. `wrangler.jsonc` upstream remains a placeholder/default config.
+- Operational identifiers and secrets must not be committed to the public template. `wrangler.template.jsonc` upstream remains depersonalized (CI-enforced); each operator's `wrangler.jsonc` is a generated, gitignored local overlay.
 - GitHub Projects/wiki/features should only be enabled if they are actually used; otherwise keep the public repository surface small.
