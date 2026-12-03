@@ -20,7 +20,7 @@ import { ARCHIVE_PLAN_TTL_SECONDS, partitionArchive, zipPlannedSize } from '@cf-
 import type { ArchivePart } from '@cf-mediashare/shared'
 import type { ArchiveMediaRow } from './db.js'
 
-const ARCHIVE_PLAN_PREFIX = '_archive-plans/'
+export const ARCHIVE_PLAN_PREFIX = '_archive-plans/'
 const PLAN_EXPIRY_KEY_WIDTH = 16
 const PLAN_EXPIRY_KEY_RE =
   /^(\d{16})-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i
