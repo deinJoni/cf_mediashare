@@ -16,7 +16,7 @@
     "@modelcontextprotocol/server": "2.4.0",
     "agents": "0.34.1",
     "aws4fetch": "^1.0.20",
-    "hono": "^4.13.21",
+    "hono": "^4.13.23",
     "jose": "^6.2.18"
   },
   "devDependencies": {
